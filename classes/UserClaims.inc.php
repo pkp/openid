@@ -12,12 +12,18 @@
 
 class UserClaims
 {
-	public ?string $id = null;
-	public ?string $email = null;
-	public ?string $username = null;
-	public ?string $givenName = null;
-	public ?string $familyName = null;
-	public ?bool $emailVerified = null;
+	/** @var string|null */
+	public $id = null;
+	/** @var string|null */
+	public $email = null;
+	/** @var string|null */
+	public $username = null;
+	/** @var string|null */
+	public $givenName = null;
+	/** @var string|null */
+	public $familyName = null;
+	/** @var bool|null */
+	public $emailVerified = null;
 
 	/**
 	* Merge claims from another source into this object.

@@ -24,9 +24,12 @@ import('lib.pkp.classes.user.InterestManager');
 class OpenIDStep2Form extends Form
 {
 	private $contextId;
-	private OpenIDPlugin $plugin;
-	private ?string $selectedProvider = null;
-	private ?UserClaims $claims = null;
+	/** @var OpenIDPlugin */
+	private $plugin;
+	/** @var string|null */
+	private $selectedProvider = null;
+	/** @var UserClaims|null */
+	private $claims = null;
 
 	/**
 	 * OpenIDStep2Form constructor.

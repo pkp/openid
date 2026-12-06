@@ -18,7 +18,8 @@ import('plugins.generic.openid.classes.ContextData');
 
 class OpenIDLoginHandler extends Handler
 {
-	protected OpenIDPlugin $plugin;
+	/** @var OpenIDPlugin */
+	protected $plugin;
 
 	public function __construct()
 	{

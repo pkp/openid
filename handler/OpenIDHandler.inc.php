@@ -30,7 +30,8 @@ import('plugins.generic.openid.forms.OpenIDStep2Form');
 
 class OpenIDHandler extends Handler
 {
-	protected OpenIDPlugin $plugin;
+	/** @var OpenIDPlugin */
+	protected $plugin;
 
 	public function __construct()
 	{

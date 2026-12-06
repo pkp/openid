@@ -46,7 +46,8 @@ class OpenIDPlugin extends GenericPlugin
 	/**
 	 * List of OpenID provider.
 	 */
-	public static Collection $publicOpenidProviders;
+	/** @var Collection */
+	public static $publicOpenidProviders;
 
 	public const ID_TOKEN_NAME = 'id_token';
 

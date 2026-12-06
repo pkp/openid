@@ -21,7 +21,8 @@ class OpenIDPluginSettingsForm extends Form
 {
 	private const HIDDEN_CHARS = '******';
 
-	private OpenIDPlugin $plugin;
+	/** @var OpenIDPlugin */
+	private $plugin;
 
 	/**
 	 * OpenIDPluginSettingsForm constructor.
