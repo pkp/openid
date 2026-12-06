@@ -90,7 +90,7 @@ msgid "plugins.generic.openid.form.error.user.not.found"
 msgstr "No user was found that matches your credentials."
 
 msgid "plugins.generic.openid.form.error.user.disabled"
-msgstr "This account has been disabled. Please contact the journal for assistance."
+msgstr "This account has been disabled. Please contact the admins for assistance."
 
 msgid "plugins.generic.openid.form.error.invalid.credentials"
 msgstr "The password is incorrect."
@@ -236,6 +236,9 @@ msgstr "<strong>An error occurred while receiving your data from the OpenId prov
 
 msgid "plugins.generic.openid.error.openid.cert.desc"
 msgstr "<strong>An error occurred while validation and extracting your data.</strong><br />The service may not be available right now.<br />Please try again later and <a href='mailto:{$supportEmail}'>contact technical support</a> if the problem still exists."
+
+msgid "plugins.generic.openid.error.openid.api.returned"
+msgstr "<strong>The authentication provider refused the sign-in.</strong><br />The reason it gave is shown below.<br />Please try again and <a href='mailto:{$supportEmail}'>contact technical support</a> if the problem still exists."
 
 msgid "plugins.generic.openid.error.openid.disabled.without"
 msgstr "<strong>This account is disabled without any specific reason.</strong><br />Please <a href='mailto:{$supportEmail}'>contact technical support</a> to enable this account."

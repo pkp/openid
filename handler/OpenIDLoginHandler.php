@@ -59,7 +59,7 @@ class OpenIDLoginHandler extends LoginHandler
 	}
 
 	/**
-	  * Registers the reCAPTCHA script for the ops core does not cover.
+	 * Registers the reCAPTCHA script for the legacyLogin context, which core does not cover.
 	 */
 	private function addRecaptchaScript(PKPRequest $request): void
 	{
@@ -193,14 +193,14 @@ class OpenIDLoginHandler extends LoginHandler
 
 	private function isTokenValid(string $token, array $providerSettings): ?bool 
 	{
-		$introspectionUrl = $providerSettings['introspectionUrl'];
+		$introspectionUrl = $providerSettings['introspectionUrl'] ?? null;
 
-		if (!isset($introspectionUrl)) {
+		if (!$introspectionUrl) {
 			return null;
 		}
-		
-		$clientId = $providerSettings['clientId'];
-		$clientSecret = $providerSettings['clientSecret'];
+
+		$clientId = $providerSettings['clientId'] ?? '';
+		$clientSecret = $providerSettings['clientSecret'] ?? '';
 
 		$response = Http::asForm()->post($introspectionUrl, [
 			'token' => $token,

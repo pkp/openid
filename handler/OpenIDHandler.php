@@ -348,11 +348,6 @@ class OpenIDHandler extends Handler
 	}
 
 	/**
-	 * Tries to find a user via OpenID credentials via user settings openid::{provider}
-	 * This is a very simple step, and it should be safe because the token is valid at this point.
-	 * If the token is invalid, the auth process stops before this function is called.
-	 */
-	/**
 	 * Find the account a provider identity belongs to, disabled accounts included.
 	 */
 	private function getUserViaProviderId(string $idClaim, string $selectedProvider): ?User
@@ -447,7 +442,7 @@ class OpenIDHandler extends Handler
 	}
 
 	/**
-	  * Validate the id_token and return its claims.
+	 * Validate the id_token and return its claims.
 	 *
 	 * @param array<string, Key> $keys Indexed by kid
 	 */
