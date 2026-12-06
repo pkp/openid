@@ -31,7 +31,11 @@ use PKP\form\Form;
 use PKP\form\validation\FormValidatorPost;
 use PKP\form\validation\FormValidatorCSRF;
 use PKP\form\validation\FormValidator;
+use PKP\config\Config;
 use PKP\form\validation\FormValidatorEmail;
+use PKP\form\validation\FormValidatorAltcha;
+use PKP\form\validation\FormValidatorReCaptcha;
+use PKP\form\validation\FormValidatorUsername;
 use PKP\form\validation\FormValidatorCustom;
 use APP\facades\Repo;
 use PKP\facades\Locale;
@@ -70,6 +74,21 @@ class OpenIDStep2Form extends Form
 		$contextData = OpenIDPlugin::getContextData($request);
 
 		$templateMgr = TemplateManager::getManager($request);
+
+		// The core registers the reCAPTCHA script only for its own pages.
+		if (self::isCaptchaEnabled()) {
+			$templateMgr->assign('recaptchaPublicKey', Config::getVar('captcha', 'recaptcha_public_key'));
+			$templateMgr->addJavaScript(
+				'recaptcha',
+				'https://www.recaptcha.net/recaptcha/api.js?hl=' . Locale::getLocale(),
+				['contexts' => ['frontend-openid-doAuthentication', 'frontend-openid-registerOrConnect']]
+			);
+		}
+
+		if (self::isAltchaEnabled()) {
+			FormValidatorAltcha::addAltchaJavascript($templateMgr);
+			FormValidatorAltcha::insertFormChallenge($templateMgr);
+		}
 
 		$disableFields = $settings['disableFields'];
 
@@ -165,6 +184,15 @@ class OpenIDStep2Form extends Form
 				'interests',
 			]
 		);
+
+		// The validators read these from the form data.
+		if (self::isCaptchaEnabled()) {
+			$this->readUserVars(['g-recaptcha-response']);
+		}
+
+		if (self::isAltchaEnabled()) {
+			$this->readUserVars(['altcha']);
+		}
 		// Collect the specified user group IDs into a single piece of data
 		$this->setData(
 			'userGroupIds',
@@ -173,6 +201,16 @@ class OpenIDStep2Form extends Form
 				array_keys((array)$this->getData('reviewerGroup'))
 			)
 		);
+	}
+
+	public static function isCaptchaEnabled(): bool
+	{
+		return (bool) Config::getVar('captcha', 'recaptcha') && (bool) Config::getVar('captcha', 'captcha_on_register');
+	}
+
+	public static function isAltchaEnabled(): bool
+	{
+		return (bool) Config::getVar('captcha', 'altcha') && (bool) Config::getVar('captcha', 'altcha_on_register');
 	}
 
 	/**
@@ -185,6 +223,7 @@ class OpenIDStep2Form extends Form
 		if ($register) {
 			$this->_data['returnTo'] = "register";
 			$this->addCheck(new FormValidator($this, 'username', 'required', 'plugins.generic.openid.form.error.username.required'));
+			$this->addCheck(new FormValidatorUsername($this, 'username', 'required', 'user.register.form.usernameAlphaNumeric'));
 			$this->addCheck(
 				new FormValidatorCustom(
 					$this, 'username', 'required', 'plugins.generic.openid.form.error.usernameExists', function ($username) {
@@ -208,6 +247,16 @@ class OpenIDStep2Form extends Form
 				)
 			);
 
+			// Same spam checks as the core registration form.
+			if (self::isCaptchaEnabled()) {
+				$request = Application::get()->getRequest();
+				$this->addCheck(new FormValidatorReCaptcha($this, $request->getRemoteAddr(), 'common.captcha.error.invalid-input-response', $request->getServerHost()));
+			}
+
+			if (self::isAltchaEnabled()) {
+				$this->addCheck(new FormValidatorAltcha($this, Application::get()->getRequest()->getRemoteAddr(), 'common.captcha.error.invalid-input-response'));
+			}
+
 			if (OpenIDPlugin::getContextData(Application::get()->getRequest())->getPrivacyStatement()) {
 				$this->addCheck(new FormValidator($this, 'privacyConsent', 'required', 'plugins.generic.openid.form.error.privacyConsent.required'));
 			}
@@ -224,6 +273,9 @@ class OpenIDStep2Form extends Form
 			}
 			if (!isset($user)) {
 				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.not.found'));
+			} elseif ($user->getDisabled()) {
+				// A disabled account must not gain a provider identity.
+				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.disabled'));
 			} else {
 				$valid = Validation::verifyPassword($user->getUsername(), $password, $user->getPassword(), $rehash);
 				if (!$valid) {
@@ -290,6 +342,11 @@ class OpenIDStep2Form extends Form
 						$user = Repo::user()->getByEmail($username, true);
 					}
 					
+					// Checked again here, because execute() looks the account up itself.
+					if (isset($user) && $user->getDisabled()) {
+						$user = null;
+					}
+
 					if (isset($user) && Validation::verifyPassword($user->getUsername(), $password, $user->getPassword(), $rehash)) {
 						$result = true;
 					}

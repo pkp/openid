@@ -513,20 +513,15 @@ class OpenIDPlugin extends GenericPlugin
 			return null;
 		}
 
-		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
+		try {
+			return $encrypt
+				? Crypt::encryptString($string)
+				: Crypt::decryptString($string);
+		} catch (DecryptException $e) {
+			error_log($plugin->getName() . ' - a stored value could not be decrypted; it may predate this encryption or the app_key may have changed.');
 
-		if (!isset($settings['hashSecret'])) {
-			return $string;
+			return null;
 		}
-
-		$pwd = $settings['hashSecret'];
-		
-		$iv = substr($pwd, 0, 16);
-		$alg = 'AES-256-CBC';
-
-		return $encrypt
-			? openssl_encrypt($string, $alg, $pwd, 0, $iv)
-			: openssl_decrypt($string, $alg, $pwd, 0, $iv);
 	}
 
 	/**

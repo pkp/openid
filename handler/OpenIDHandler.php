@@ -40,6 +40,7 @@ use PKP\notification\Notification;
 use APP\facades\Repo;
 use PKP\security\Role;
 use PKP\security\Validation;
+use PKP\user\Collector;
 use PKP\user\User;
 
 class OpenIDHandler extends Handler
@@ -78,13 +79,6 @@ class OpenIDHandler extends Handler
 		$contextId = $contextData->getId();
 		$contextPath = $contextData->getPath();
 
-		$error = $request->getUserVar('error');
-		$errorDescription = $request->getUserVar('error_description');
-
-		if ($error) {
-			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_API_RETURNED, "{$selectedProvider}: ($error) \"$errorDescription\"");
-		}
-		
 		$settings = OpenIDPlugin::getOpenIDSettings($this->plugin, $contextId);
 
 		if (!isset($settings['provider'][$selectedProvider])) {
@@ -107,6 +101,15 @@ class OpenIDHandler extends Handler
 			error_log($this->plugin->getName() . ' - authorization state did not match the session');
 
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CONNECT_DATA);
+		}
+
+		// Only a caller that matched the session state may see a provider error.
+		$error = $request->getUserVar('error');
+
+		if ($error) {
+			$errorDescription = $request->getUserVar('error_description');
+
+			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_API_RETURNED, "{$selectedProvider}: ($error) \"$errorDescription\"");
 		}
 
 		$token = $this->getTokenViaAuthCode(
@@ -251,7 +254,7 @@ class OpenIDHandler extends Handler
 
 		if ($setProviderId && !empty($claims->id)) {
 			$user->setData(OpenIDPlugin::getOpenIDUserSetting($selectedProvider), $claims->id);
-			self::updateApiKey($plugin, $contextId, $user, $claims->id, $settings, $selectedProvider);
+			self::updateApiKey($plugin, $user, $settings);
 		}
 
 		Repo::user()->edit($user);
@@ -323,20 +326,24 @@ class OpenIDHandler extends Handler
 		return preg_match('#(\d{4}-\d{4}-\d{4}-\d{3}[\dX])#', $value, $matches) ? $matches[1] : $value;
 	}
 
-	private static function updateApiKey(OpenIDPlugin $plugin, ?int $contextId, User $user, string $providerId, array $settings, string $selectedProvider)
+	/**
+	 * Give the user a random API key, when the provider is configured to do so.
+	 */
+	private static function updateApiKey(OpenIDPlugin $plugin, User $user, array $settings)
 	{
-		if ($settings['generateAPIKey'] ?? false) {
-			$secret = Config::getVar('security', 'api_key_secret');
+		if (!($settings['generateAPIKey'] ?? false)) {
+			return;
+		}
 
-			if (!$secret) {
-				error_log($plugin->getName() . ' - api_key_secret not defined in configuration file');
-				return;
-			}
+		if (!Config::getVar('security', 'api_key_secret')) {
+			error_log($plugin->getName() . ' - api_key_secret not defined in configuration file');
 
-			if (!$user->getData('apiKey')) {
-				$user->setData('apiKeyEnabled', true);
-				$user->setData('apiKey', OpenIDPlugin::encryptOrDecrypt($plugin, $contextId, $providerId));
-			}
+			return;
+		}
+
+		if (!$user->getData('apiKey')) {
+			$user->setData('apiKeyEnabled', true);
+			$user->setData('apiKey', bin2hex(random_bytes(32)));
 		}
 	}
 
@@ -345,22 +352,20 @@ class OpenIDHandler extends Handler
 	 * This is a very simple step, and it should be safe because the token is valid at this point.
 	 * If the token is invalid, the auth process stops before this function is called.
 	 */
+	/**
+	 * Find the account a provider identity belongs to, disabled accounts included.
+	 */
 	private function getUserViaProviderId(string $idClaim, string $selectedProvider): ?User
 	{
-		$userIds = Repo::user()->getCollector()
-			->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => $idClaim])
-			->getIds();
-		
-		if ($userIds->isNotEmpty()) {
-			return Repo::user()->get($userIds->firstOrFail());
-		}
+		foreach ([$idClaim, hash('sha256', $idClaim)] as $storedValue) {
+			$userIds = Repo::user()->getCollector()
+				->filterByStatus(Collector::STATUS_ALL)
+				->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => $storedValue])
+				->getIds();
 
-		$userIds = Repo::user()->getCollector()
-			->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => hash('sha256', $idClaim)])
-			->getIds();
-
-		if ($userIds->isNotEmpty()) {
-			return Repo::user()->get($userIds->firstOrFail());
+			if ($userIds->isNotEmpty()) {
+				return Repo::user()->get($userIds->firstOrFail(), true);
+			}
 		}
 
 		return null;
@@ -442,8 +447,7 @@ class OpenIDHandler extends Handler
 	}
 
 	/**
-	 * Validate the id_token and return its claims. Signature, `exp` and `nbf` come from
-	 * JWT::decode(), `iss`, `aud`, `azp` and `nonce` are checked here.
+	  * Validate the id_token and return its claims.
 	 *
 	 * @param array<string, Key> $keys Indexed by kid
 	 */
@@ -582,10 +586,11 @@ class OpenIDHandler extends Handler
 	 */
 	private function handleSSOError(Request $request, ?string $contextPath, string $error, $errorMsg = null)
 	{
-		$ssoErrors = ['sso_error' => htmlspecialchars($error, ENT_QUOTES, 'UTF-8')];
+		// Carried raw through the redirect; it is escaped where it is rendered.
+		$ssoErrors = ['sso_error' => $error];
 
 		if ($errorMsg) {
-			$ssoErrors['sso_error_msg'] = htmlspecialchars($errorMsg, ENT_QUOTES, 'UTF-8');
+			$ssoErrors['sso_error_msg'] = $errorMsg;
 		}
 
 		return $request->redirect($contextPath, 'login', null, null, $ssoErrors);

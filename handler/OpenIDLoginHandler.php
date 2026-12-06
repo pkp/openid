@@ -59,8 +59,7 @@ class OpenIDLoginHandler extends LoginHandler
 	}
 
 	/**
-	 * Registers the reCAPTCHA script for ops other than
-	 * login/index and login/signIn, which core handles.
+	  * Registers the reCAPTCHA script for the ops core does not cover.
 	 */
 	private function addRecaptchaScript(PKPRequest $request): void
 	{
