@@ -17,6 +17,7 @@ namespace APP\plugins\generic\openid;
 
 use APP\core\Application;
 use APP\facades\Repo;
+use PKP\config\Config;
 use APP\plugins\generic\openid\classes\ContextData;
 use APP\plugins\generic\openid\forms\OpenIDPluginSettingsForm;
 use APP\plugins\generic\openid\handler\OpenIDHandler;
@@ -31,7 +32,6 @@ use PKP\plugins\Hook;
 use PKP\core\JSONMessage;
 use APP\template\TemplateManager;
 
-require_once(dirname(__FILE__) . '/vendor/autoload.php');
 
 class OpenIDPlugin extends GenericPlugin
 {
@@ -63,6 +63,12 @@ class OpenIDPlugin extends GenericPlugin
 	public static Collection $publicOpenidProviders;
 
 	public const ID_TOKEN_NAME = 'id_token';
+
+	/** Per-provider state, nonce and PKCE verifier of an authorization request in flight */
+	public const SESSION_AUTH_REQUEST = 'openid::authRequest';
+
+	/** The provider identity that step 2 is about to bind, kept server side */
+	public const SESSION_PENDING_LINK = 'openid::pendingLink';
 
 	public function __construct() 
 	{
@@ -458,20 +464,72 @@ class OpenIDPlugin extends GenericPlugin
 			return null;
 		}
 
-		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
+		$key = self::getEncryptionKey($plugin, $contextId);
 
-		if (!isset($settings['hashSecret'])) {
-			return $string;
+		if ($key === null) {
+			error_log($plugin->getName() . ' - no hash secret and no security salt, so the value cannot be protected.');
+
+			return null;
 		}
 
-		$pwd = $settings['hashSecret'];
-		
-		$iv = substr($pwd, 0, 16);
-		$alg = 'AES-256-CBC';
+		return $encrypt ? self::encryptValue($string, $key) : self::decryptValue($plugin, $string, $key);
+	}
 
-		return $encrypt
-			? openssl_encrypt($string, $alg, $pwd, 0, $iv)
-			: openssl_decrypt($string, $alg, $pwd, 0, $iv);
+	/**
+	  * Derive a fixed-length key from the configured secret, or the security salt.
+	 */
+	private static function getEncryptionKey(OpenIDPlugin $plugin, int $contextId): ?string
+	{
+		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
+		$secret = (string) ($settings['hashSecret'] ?? '');
+
+		if ($secret === '') {
+			$secret = (string) Config::getVar('security', 'salt');
+		}
+
+		return $secret === '' ? null : hash('sha256', $secret, true);
+	}
+
+	/**
+	  * Encrypt with a fresh IV each time and authenticate the result.
+	 */
+	private static function encryptValue(string $string, string $key): ?string
+	{
+		$iv = random_bytes(16);
+		$cipherText = openssl_encrypt($string, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv);
+
+		if ($cipherText === false) {
+			return null;
+		}
+
+		$mac = hash_hmac('sha256', $iv . $cipherText, $key, true);
+
+		return base64_encode($iv . $mac . $cipherText);
+	}
+
+	private static function decryptValue(OpenIDPlugin $plugin, string $string, string $key): ?string
+	{
+		$raw = base64_decode($string, true);
+
+		if ($raw === false || strlen($raw) <= 48) {
+			error_log($plugin->getName() . ' - a stored value could not be decrypted; it may predate this encryption or the secret may have changed.');
+
+			return null;
+		}
+
+		$iv = substr($raw, 0, 16);
+		$mac = substr($raw, 16, 32);
+		$cipherText = substr($raw, 48);
+
+		if (!hash_equals(hash_hmac('sha256', $iv . $cipherText, $key, true), $mac)) {
+			error_log($plugin->getName() . ' - a stored value failed its integrity check.');
+
+			return null;
+		}
+
+		$plain = openssl_decrypt($cipherText, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv);
+
+		return $plain === false ? null : $plain;
 	}
 
 	/**

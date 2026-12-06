@@ -89,6 +89,9 @@ msgstr "A password is required."
 msgid "plugins.generic.openid.form.error.user.not.found"
 msgstr "No user was found that matches your credentials."
 
+msgid "plugins.generic.openid.form.error.user.disabled"
+msgstr "This account has been disabled. Please contact the journal for assistance."
+
 msgid "plugins.generic.openid.form.error.invalid.credentials"
 msgstr "The password is incorrect."
 
