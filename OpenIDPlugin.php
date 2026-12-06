@@ -320,14 +320,22 @@ class OpenIDPlugin extends GenericPlugin
 	{
 		$newUser = $args[0];
 
-		$dbUser = Repo::user()->get($newUser->getId());
+		// A disabled account still has to keep its settings through an edit, and
+		// get() hides disabled users unless asked for them.
+		$dbUser = Repo::user()->get($newUser->getId(), true);
+
+		if (!$dbUser) {
+			return false;
+		}
 
 		$pluginSpecificFields = $this->getPluginSpecificFields();
 
 		foreach ($pluginSpecificFields as $pluginSpecificField) {
 			$dbUserFieldValue = $dbUser->getData($pluginSpecificField);
-			$newUserFieldValue = $newUser->getData($pluginSpecificField);
-			if (isset($dbUserFieldValue) && !isset($newUserFieldValue)) {
+
+			// hasData(), not isset(): a field the user deliberately cleared was still sent,
+			// and must not be refilled from the database
+			if (isset($dbUserFieldValue) && !$newUser->hasData($pluginSpecificField)) {
 				$newUser->setData($pluginSpecificField, $dbUserFieldValue);
 			}
 		}
@@ -476,7 +484,7 @@ class OpenIDPlugin extends GenericPlugin
 	}
 
 	/**
-	  * Derive a fixed-length key from the configured secret, or the security salt.
+	 * Derive a fixed-length key from the configured secret, or the security salt.
 	 */
 	private static function getEncryptionKey(OpenIDPlugin $plugin, int $contextId): ?string
 	{
@@ -491,7 +499,7 @@ class OpenIDPlugin extends GenericPlugin
 	}
 
 	/**
-	  * Encrypt with a fresh IV each time and authenticate the result.
+	 * Encrypt with a fresh IV each time and authenticate the result.
 	 */
 	private static function encryptValue(string $string, string $key): ?string
 	{

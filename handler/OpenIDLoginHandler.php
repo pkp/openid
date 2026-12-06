@@ -271,7 +271,7 @@ class OpenIDLoginHandler extends Handler
 	}
 
 	/**
-	  * Registers the reCAPTCHA script for the ops core does not cover.
+	 * Registers the reCAPTCHA script for the legacyLogin context, which core does not cover.
 	 */
 	private function addRecaptchaScript(Request $request): void
 	{
@@ -294,14 +294,14 @@ class OpenIDLoginHandler extends Handler
 
 	private function isTokenValid(string $token, array $providerSettings): ?bool 
 	{
-		$introspectionUrl = $providerSettings['introspectionUrl'];
+		$introspectionUrl = $providerSettings['introspectionUrl'] ?? null;
 
-		if (!isset($introspectionUrl)) {
+		if (!$introspectionUrl) {
 			return null;
 		}
-		
-		$clientId = $providerSettings['clientId'];
-		$clientSecret = $providerSettings['clientSecret'];
+
+		$clientId = $providerSettings['clientId'] ?? '';
+		$clientSecret = $providerSettings['clientSecret'] ?? '';
 
 		$response = Http::asForm()->post($introspectionUrl, [
 			'token' => $token,
@@ -315,7 +315,7 @@ class OpenIDLoginHandler extends Handler
 	}
 
 	/**
-	  * Build the authorization request URL and remember its state, nonce and verifier.
+	 * Build the authorization request URL and remember its state, nonce and verifier.
 	 */
 	public static function generateAuthorizationUrl(array $providerSettings, string $redirectUri, string $providerName): string
 	{

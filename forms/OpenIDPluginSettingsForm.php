@@ -20,13 +20,13 @@ use APP\notification\NotificationManager;
 use APP\plugins\generic\openid\handler\OpenIDHandler;
 use APP\plugins\generic\openid\OpenIDPlugin;
 use APP\template\TemplateManager;
-use Exception;
 use GuzzleHttp\Exception\ClientException;
 use PKP\core\PKPApplication;
 use PKP\form\Form;
 use PKP\form\validation\FormValidatorPost;
 use PKP\form\validation\FormValidatorCSRF;
 use PKP\notification\PKPNotification;
+use Throwable;
 
 class OpenIDPluginSettingsForm extends Form
 {
@@ -139,13 +139,16 @@ class OpenIDPluginSettingsForm extends Form
 	 */
 	function execute(...$functionArgs)
 	{
+		$request = Application::get()->getRequest();
+		$userId = $request->getUser()?->getId();
+		$notificationMgr = new NotificationManager();
+
 		try {
-			$request = Application::get()->getRequest();
 			$contextId = OpenIDPlugin::getContextData($request)->getId();
 			$settingsTMP = OpenIDPlugin::getOpenIDSettings($this->plugin, $contextId);
 
 			$providerList = $this->getData('provider');
-			$providerListResult = $this->_createProviderList($providerList, $settingsTMP['provider']);
+			$providerListResult = $this->_createProviderList($providerList, $settingsTMP['provider'] ?? null);
 
 			$settings = [
 				'provider' => $providerListResult,
@@ -159,19 +162,22 @@ class OpenIDPluginSettingsForm extends Form
 			];
 			$this->plugin->updateSetting($contextId, 'openIDSettings', json_encode($settings), 'string');
 
-			$notificationMgr = new NotificationManager();
-			$notificationMgr->createTrivialNotification(
-				$request->getUser()->getId(),
-				PKPNotification::NOTIFICATION_TYPE_SUCCESS,
-				['contents' => __('common.changesSaved')]
-			);
-		} catch (Exception $e) {
-			$notificationMgr = new NotificationManager();
-			$notificationMgr->createTrivialNotification(
-				$request->getUser()->getId(),
-				PKPNotification::NOTIFICATION_TYPE_ERROR,
-				['contents' => __('plugins.generic.openid.settings.changesFailed')]
-			);
+			if ($userId) {
+				$notificationMgr->createTrivialNotification(
+					$userId,
+					PKPNotification::NOTIFICATION_TYPE_SUCCESS,
+					['contents' => __('common.changesSaved')]
+				);
+			}
+		} catch (Throwable $e) {
+			error_log('OpenID plugin settings save failed: ' . $e->getMessage());
+			if ($userId) {
+				$notificationMgr->createTrivialNotification(
+					$userId,
+					PKPNotification::NOTIFICATION_TYPE_ERROR,
+					['contents' => __('plugins.generic.openid.settings.changesFailed')]
+				);
+			}
 		}
 
 		return parent::execute();
@@ -214,6 +220,7 @@ class OpenIDPluginSettingsForm extends Form
 
 				$openIdConfig = $this->_loadOpenIdConfig($provider['configUrl'] ?? '');
 				if (is_array($openIdConfig)) {
+					$provider['issuer'] = $openIdConfig['issuer'] ?? null;
 					$provider['authUrl'] = $openIdConfig['authorization_endpoint'] ?? null;
 					$provider['tokenUrl'] = $openIdConfig['token_endpoint'] ?? null;
 					$provider['userInfoUrl'] = $openIdConfig['userinfo_endpoint'] ?? null;
@@ -221,6 +228,14 @@ class OpenIDPluginSettingsForm extends Form
 					$provider['logoutUrl'] = $openIdConfig['end_session_endpoint'] ?? null;
 					$provider['revokeUrl'] = $openIdConfig['revocation_endpoint'] ?? null;
 					$provider['introspectionUrl'] = $openIdConfig['introspection_endpoint'] ?? null;
+					$providerListResult[$name] = $provider;
+				} elseif (is_array($providerDB)) {
+					// Discovery failed: keep the stored endpoints instead of losing the provider.
+					foreach (['issuer', 'authUrl', 'tokenUrl', 'userInfoUrl', 'certUrl', 'logoutUrl', 'revokeUrl', 'introspectionUrl'] as $endpoint) {
+						$provider[$endpoint] = $providerDB[$endpoint] ?? null;
+					}
+
+					error_log($this->plugin->getName() . ' - could not read the OpenID configuration of provider "' . $name . '"; kept the endpoints already stored');
 					$providerListResult[$name] = $provider;
 				}
 			}
