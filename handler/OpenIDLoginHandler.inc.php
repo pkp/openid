@@ -99,6 +99,8 @@ class OpenIDLoginHandler extends Handler
 	 */
 	function legacyLogin(array $args, Request $request)
 	{
+		$this->addRecaptchaScript($request);
+
 		$templateMgr = TemplateManager::getManager($request);
 		$this->_enableLegacyLogin($templateMgr, $request);
 		$templateMgr->assign('disableUserReg', true);
@@ -244,14 +246,7 @@ class OpenIDLoginHandler extends Handler
 			$redirectUri = $router->url($request, 'index', 'openid', 'doAuthentication', null, ['provider' => $providerName]);
 		}
 
-		$router = $request->getRouter();
-		$redirectUrl = $providerSettings['authUrl'] .
-			'?client_id=' . urlencode($providerSettings['clientId']) .
-			'&response_type=code' .
-			'&scope=openid' .
-			'&redirect_uri=' . urlencode($redirectUri);
-
-		$request->redirectUrl($redirectUrl);
+		$request->redirectUrl(self::generateAuthorizationUrl($providerSettings, $redirectUri, $providerName));
 	}
 
 	private function redirectToProviderLogout(Request $request, array $providerSettings, ?string $contextPath, ?string $token = null): void
@@ -275,6 +270,28 @@ class OpenIDLoginHandler extends Handler
 	}
 
 	/**
+	 * Registers the reCAPTCHA script the core does not cover for this page.
+	 */
+	private function addRecaptchaScript(Request $request): void
+	{
+		if (!Config::getVar('captcha', 'recaptcha') || !Config::getVar('captcha', 'captcha_on_login')) {
+			return;
+		}
+
+		$templateMgr = TemplateManager::getManager($request);
+
+		// The core assigns this in LoginHandler::index(); this page is rendered by the
+		// plugin, so without it userLogin.tpl leaves the widget out and the check is moot.
+		$templateMgr->assign('recaptchaPublicKey', Config::getVar('captcha', 'recaptcha_public_key'));
+
+		$templateMgr->addJavaScript(
+			'recaptcha',
+			'https://www.recaptcha.net/recaptcha/api.js?hl=' . AppLocale::getLocale(),
+			['contexts' => ['frontend-login-legacyLogin']]
+		);
+	}
+
+	/**
 	 * Validates an access token by calling the provider's introspection endpoint.
 	 *
 	 * Uses the configured client credentials and introspection URL to check whether the token is active.
@@ -284,7 +301,7 @@ class OpenIDLoginHandler extends Handler
 	 * @param array $providerSettings An array of OpenID provider settings including 'clientId', 'clientSecret', and 'introspectionUrl'.
 	 *
 	 * @return bool|null True if the token is active, false if inactive, or null if the introspection URL is not set.
-	*/
+	 */
 	private function isTokenValid(string $token, array $providerSettings): ?bool 
 	{
 		if (empty($providerSettings['introspectionUrl'])) {
@@ -341,6 +358,50 @@ class OpenIDLoginHandler extends Handler
 		}
 	}
 
+	/**
+	  * Build the authorization request URL and remember its state, nonce and verifier.
+	 */
+	public static function generateAuthorizationUrl(array $providerSettings, string $redirectUri, string $providerName): string
+	{
+		$state = bin2hex(random_bytes(16));
+		$nonce = bin2hex(random_bytes(16));
+		$codeVerifier = self::base64UrlEncode(random_bytes(64));
+
+		$session = SessionManager::getManager()->getUserSession();
+		$pending = $session->getSessionVar(OpenIDPlugin::SESSION_AUTH_REQUEST);
+		$pending = is_array($pending) ? $pending : [];
+
+		$pending[$providerName] = [
+			'state' => $state,
+			'nonce' => $nonce,
+			'codeVerifier' => $codeVerifier,
+			'redirectUri' => $redirectUri,
+		];
+
+		$session->setSessionVar(OpenIDPlugin::SESSION_AUTH_REQUEST, $pending);
+
+		return $providerSettings['authUrl'] . '?' . http_build_query([
+			'client_id' => $providerSettings['clientId'],
+			'response_type' => 'code',
+			'scope' => self::generateScope($providerName),
+			'redirect_uri' => $redirectUri,
+			'state' => $state,
+			'nonce' => $nonce,
+			'code_challenge' => self::base64UrlEncode(hash('sha256', $codeVerifier, true)),
+			'code_challenge_method' => 'S256',
+		]);
+	}
+
+	private static function generateScope(string $providerName): string
+	{
+		return $providerName === OpenIDPlugin::PROVIDER_ORCID ? 'openid' : 'openid profile email';
+	}
+
+	private static function base64UrlEncode(string $value): string
+	{
+		return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
+	}
+
 	private function generateProviderLinks(array $providerList, Request $request): array
 	{
 		$router = $request->getRouter();
@@ -354,8 +415,7 @@ class OpenIDLoginHandler extends Handler
 					$redirectUri = $router->url($request, 'index', 'openid', 'doAuthentication', null, ['provider' => $provider]);
 				}
 
-				$baseLink = "{$settings['authUrl']}?client_id={$settings['clientId']}&response_type=code&scope=openid profile email";
-				$linkList[$provider] = "{$baseLink}&redirect_uri=" . urlencode($redirectUri);
+				$linkList[$provider] = self::generateAuthorizationUrl($settings, $redirectUri, (string) $provider);
 				$this->handleCustomProvider($provider, $settings, TemplateManager::getManager($request));
 			}
 		}

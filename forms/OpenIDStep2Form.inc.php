@@ -63,6 +63,16 @@ class OpenIDStep2Form extends Form
 
 		$templateMgr = TemplateManager::getManager($request);
 
+		// The core registers the reCAPTCHA script only for its own pages.
+		if (self::isCaptchaEnabled()) {
+			$templateMgr->assign('recaptchaPublicKey', Config::getVar('captcha', 'recaptcha_public_key'));
+			$templateMgr->addJavaScript(
+				'recaptcha',
+				'https://www.recaptcha.net/recaptcha/api.js?hl=' . AppLocale::getLocale(),
+				['contexts' => ['frontend-openid-doAuthentication', 'frontend-openid-registerOrConnect']]
+			);
+		}
+
 		$disableFields = $settings['disableFields'];
 
 		$openidIdentityFieldsGivenName = false;
@@ -123,8 +133,6 @@ class OpenIDStep2Form extends Form
 			}
 
 			$this->_data = [
-				'selectedProvider' => $this->selectedProvider ?? null,
-				'oauthId' => OpenIDPlugin::encryptOrDecrypt($this->plugin, $this->contextId, $this->claims->id),
 				'username' => $this->claims->username,
 				'givenName' => $this->claims->givenName,
 				'familyName' => $this->claims->familyName,
@@ -142,8 +150,6 @@ class OpenIDStep2Form extends Form
 		parent::readInputData();
 		$this->readUserVars(
 			[
-				'selectedProvider',
-				'oauthId',
 				'username',
 				'email',
 				'givenName',
@@ -161,6 +167,11 @@ class OpenIDStep2Form extends Form
 				'interests',
 			]
 		);
+
+		// The validators read these from the form data.
+		if (self::isCaptchaEnabled()) {
+			$this->readUserVars(['g-recaptcha-response']);
+		}
 		// Collect the specified user group IDs into a single piece of data
 		$this->setData(
 			'userGroupIds',
@@ -169,6 +180,11 @@ class OpenIDStep2Form extends Form
 				array_keys((array)$this->getData('reviewerGroup'))
 			)
 		);
+	}
+
+	public static function isCaptchaEnabled(): bool
+	{
+		return (bool) Config::getVar('captcha', 'recaptcha') && (bool) Config::getVar('captcha', 'captcha_on_register');
 	}
 
 	/**
@@ -184,6 +200,7 @@ class OpenIDStep2Form extends Form
 		if ($register) {
 			$this->_data['returnTo'] = "register";
 			$this->addCheck(new FormValidator($this, 'username', 'required', 'plugins.generic.openid.form.error.username.required'));
+			$this->addCheck(new FormValidatorUsername($this, 'username', 'required', 'user.register.form.usernameAlphaNumeric'));
 			$this->addCheck(
 				new FormValidatorCustom(
 					$this, 'username', 'required', 'plugins.generic.openid.form.error.usernameExists', function ($username) {
@@ -211,6 +228,12 @@ class OpenIDStep2Form extends Form
 				)
 			);
 
+			// Same spam checks as the core registration form.
+			if (self::isCaptchaEnabled()) {
+				$request = Application::get()->getRequest();
+				$this->addCheck(new FormValidatorReCaptcha($this, $request->getRemoteAddr(), 'common.captcha.error.invalid-input-response', $request->getServerHost()));
+			}
+
 			if (OpenIDPlugin::getContextData(Application::get()->getRequest())->getPrivacyStatement()) {
 				$this->addCheck(new FormValidator($this, 'privacyConsent', 'required', 'plugins.generic.openid.form.error.privacyConsent.required'));
 			}
@@ -227,6 +250,9 @@ class OpenIDStep2Form extends Form
 			}
 			if (!isset($user)) {
 				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.not.found'));
+			} elseif ($user->getDisabled()) {
+				// A disabled account must not gain a provider identity.
+				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.disabled'));
 			} else {
 				$valid = Validation::verifyPassword($user->getUsername(), $password, $user->getPassword(), $rehash);
 				if (!$valid) {
@@ -248,14 +274,18 @@ class OpenIDStep2Form extends Form
 
 		$register = is_string($this->getData('register'));
 		$connect = is_string($this->getData('connect'));
-		$oauthId = $this->getData('oauthId');
-		$selectedProvider = $this->getData('selectedProvider');
+
+		$session = SessionManager::getManager()->getUserSession();
+		$pendingLink = $session->getSessionVar(OpenIDPlugin::SESSION_PENDING_LINK);
+		$pendingLink = is_array($pendingLink) ? $pendingLink : [];
+
+		$decriptedOauthId = $pendingLink['id'] ?? null;
+		$selectedProvider = $pendingLink['provider'] ?? null;
 
 		$result = false;
 		$userClaims = null;
 
-		if (!empty($oauthId) && !empty($selectedProvider)) {
-			$decriptedOauthId = OpenIDPlugin::encryptOrDecrypt($this->plugin, $this->contextId, $oauthId, false);
+		if (!empty($decriptedOauthId) && !empty($selectedProvider)) {
 			$userClaims = new UserClaims();
 			$userClaims->id = $decriptedOauthId;
 
@@ -292,7 +322,12 @@ class OpenIDStep2Form extends Form
 					if (!isset($user)) {
 						$user = $userDao->getUserByEmail($username, true);
 					}
-					
+
+					// Checked again here, because execute() looks the account up itself.
+					if (isset($user) && $user->getDisabled()) {
+						$user = null;
+					}
+
 					if (isset($user) && Validation::verifyPassword($user->getUsername(), $password, $user->getPassword(), $rehash)) {
 						$result = true;
 					}
@@ -301,8 +336,8 @@ class OpenIDStep2Form extends Form
 				}
 
 				if ($result && isset($user)) {
-					$sessionManager = SessionManager::getManager();
-					$session = $sessionManager->getUserSession();
+					$session->unsetSessionVar(OpenIDPlugin::SESSION_PENDING_LINK);
+
 					$encodedIdToken = $session->getSessionVar(OpenIDPlugin::ID_TOKEN_NAME);
 
 					$contextData = OpenIDPlugin::getContextData(Application::get()->getRequest());
@@ -311,7 +346,6 @@ class OpenIDStep2Form extends Form
 					$reason = null;
 					Validation::registerUserSession($user, $reason);
 
-					$session = $sessionManager->getUserSession();
 					$session->setSessionVar(OpenIDPlugin::ID_TOKEN_NAME, $encodedIdToken);
 				}
 			}
@@ -352,7 +386,13 @@ class OpenIDStep2Form extends Form
 
 		$user->setDateRegistered(Core::getCurrentDate());
 		$user->setInlineHelp(1);
-		$user->setPassword(Validation::encryptCredentials($this->getData('username'), openssl_random_pseudo_bytes(16)));
+		$generatedPassword = base64_encode(random_bytes(16));
+
+		// Hash the generated password
+		$hashedPassword = Validation::encryptCredentials($this->getData('username'), $generatedPassword);
+
+		// Store the hash on the user
+		$user->setPassword($hashedPassword);
 
 		$userDao->insertObject($user);
 		
