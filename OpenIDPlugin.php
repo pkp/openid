@@ -444,6 +444,69 @@ class OpenIDPlugin extends GenericPlugin
 		return parent::manage($args, $request);
 	}
 
+	/**
+	 * Fetch a provider's .well-known/openid-configuration document.
+	 *
+	 * @return array|null The decoded document, or null when it cannot be read.
+	 */
+	public static function loadOpenIdConfig(string $configUrl): ?array
+	{
+		if (empty($configUrl)) {
+			return null;
+		}
+
+		try {
+			$response = Application::get()->getHttpClient()->request('GET', $configUrl, [
+				'headers' => ['Accept' => 'application/json'],
+				'allow_redirects' => ['strict' => true],
+			]);
+		} catch (\Throwable $e) {
+			// Also reached from the login path, so a provider that cannot be
+			// contacted must not become a fatal error.
+			return null;
+		}
+
+		$config = json_decode($response->getBody()->getContents(), true);
+
+		return is_array($config) ? $config : null;
+	}
+
+	/**
+	 * Make sure the provider has a recorded issuer, fetching it once if it has none.
+	 *
+	 * Installations configured before the issuer was recorded have no stored value,
+	 * and the id_token issuer check would refuse every sign-in - including users
+	 * already linked to the provider. Take it from the discovery document and keep
+	 * it, so those users keep working without the administrator re-saving settings.
+	 */
+	public static function ensureIssuer(OpenIDPlugin $plugin, ?int $contextId, string $providerName, array $providerSettings): array
+	{
+		if (!empty($providerSettings['issuer'])) {
+			return $providerSettings;
+		}
+
+		$config = self::loadOpenIdConfig($providerSettings['configUrl'] ?? '');
+		$issuer = $config['issuer'] ?? null;
+
+		if (empty($issuer)) {
+			return $providerSettings;
+		}
+
+		$providerSettings['issuer'] = $issuer;
+
+		// Persist through the stored value, never the array above: that one comes
+		// back from getOpenIDSettings() with the client secret decrypted, and
+		// saving it would write the secret out in the clear.
+		$stored = json_decode((string) $plugin->getSetting($contextId, 'openIDSettings'), true);
+
+		if (is_array($stored['provider'][$providerName] ?? null)) {
+			$stored['provider'][$providerName]['issuer'] = $issuer;
+			$plugin->updateSetting($contextId, 'openIDSettings', json_encode($stored), 'string');
+		}
+
+		return $providerSettings;
+	}
+
 	public static function getOpenIDSettings(OpenIDPlugin $plugin, int $contextId): ?array
 	{
 		$settingsJson = $plugin->getSetting($contextId, 'openIDSettings');
