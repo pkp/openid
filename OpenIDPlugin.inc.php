@@ -350,7 +350,7 @@ class OpenIDPlugin extends GenericPlugin
 	}
 
 	/**
-	  * Derive a fixed-length key from the configured secret, or the security salt.
+	 * Derive a fixed-length key from the configured secret, or the security salt.
 	 */
 	private static function getEncryptionKey(OpenIDPlugin $plugin, int $contextId): ?string
 	{
@@ -365,7 +365,7 @@ class OpenIDPlugin extends GenericPlugin
 	}
 
 	/**
-	  * Encrypt with a fresh IV each time and authenticate the result.
+	 * Encrypt with a fresh IV each time and authenticate the result.
 	 */
 	private static function encryptValue(string $string, string $key): ?string
 	{

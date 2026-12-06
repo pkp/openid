@@ -270,7 +270,7 @@ class OpenIDLoginHandler extends Handler
 	}
 
 	/**
-	 * Registers the reCAPTCHA script the core does not cover for this page.
+	 * Registers the reCAPTCHA script for the legacyLogin context, which core does not cover.
 	 */
 	private function addRecaptchaScript(Request $request): void
 	{
@@ -304,9 +304,14 @@ class OpenIDLoginHandler extends Handler
 	 */
 	private function isTokenValid(string $token, array $providerSettings): ?bool 
 	{
-		if (empty($providerSettings['introspectionUrl'])) {
+		$introspectionUrl = $providerSettings['introspectionUrl'] ?? null;
+
+		if (!$introspectionUrl) {
 			return null;
 		}
+
+		$clientId = $providerSettings['clientId'] ?? '';
+		$clientSecret = $providerSettings['clientSecret'] ?? '';
 
 		return $this->introspectToken(
 			$providerSettings['introspectionUrl'],
@@ -359,7 +364,7 @@ class OpenIDLoginHandler extends Handler
 	}
 
 	/**
-	  * Build the authorization request URL and remember its state, nonce and verifier.
+	 * Build the authorization request URL and remember its state, nonce and verifier.
 	 */
 	public static function generateAuthorizationUrl(array $providerSettings, string $redirectUri, string $providerName): string
 	{
