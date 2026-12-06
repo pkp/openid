@@ -237,6 +237,14 @@ class OpenIDPlugin extends GenericPlugin
 					]);
 					
 					Hook::add('TemplateResource::getFilename', [$this, '_overridePluginTemplates']);
+
+					$this->refuseManagedFieldEdits(
+						array_merge(
+							$openIdGivenNameDisabledField ? ['givenName'] : [],
+							$openIdFamilyNameDisabledField ? ['familyName'] : []
+						),
+						$openIdEmailDisabledField
+					);
 				}
 
 				Hook::add('LoadHandler', [$this, 'setPageHandler']);
@@ -244,6 +252,63 @@ class OpenIDPlugin extends GenericPlugin
 		}
 
 		return $success;
+	}
+
+	/**
+	 * Keep a managed field out of the profile form's input.
+	 *
+	 * Marking the field read-only only dresses the markup; a request posted
+	 * straight to saveIdentity or saveContact still carries a value, and the
+	 * form writes it.
+	 *
+	 * Dropping the name from the list the form reads is not enough on its own.
+	 * The save path builds the form and calls readInputData() directly -
+	 * initData() only runs afterwards, to re-render - so a dropped field holds
+	 * no value at all. A required field then fails validation and the whole tab
+	 * becomes unsavable, and an optional one passes validation and is written
+	 * as null, deleting the stored value. So the stored value is seeded here,
+	 * in the same callback, before the name is dropped: the form validates,
+	 * execute() writes back what the provider last supplied, and the submitted
+	 * value is ignored.
+	 */
+	private function refuseManagedFieldEdits(array $identityFields, bool $emailManaged): void
+	{
+		$drop = function (array $managed): callable {
+			return function (string $hookName, array $args) use ($managed): bool {
+				$form = $args[0];
+				$vars = & $args[1];
+
+				$user = method_exists($form, 'getUser') ? $form->getUser() : null;
+				if (!$user) {
+					$user = Application::get()->getRequest()->getUser();
+				}
+
+				// With no user there are no stored values to put back, and
+				// dropping the names would erase the ones in the database.
+				if (!$user) {
+					return false;
+				}
+
+				foreach ($managed as $field) {
+					$form->setData(
+						$field,
+						$field === 'email' ? $user->getEmail() : $user->getData($field)
+					);
+				}
+
+				$vars = array_values(array_diff($vars, $managed));
+
+				return false;
+			};
+		};
+
+		if (!empty($identityFields)) {
+			Hook::add('identityform::readuservars', $drop($identityFields));
+		}
+
+		if ($emailManaged) {
+			Hook::add('contactform::readuservars', $drop(['email']));
+		}
 	}
 
 	/**
