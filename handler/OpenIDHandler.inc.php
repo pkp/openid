@@ -398,10 +398,13 @@ class OpenIDHandler extends Handler
 						}
 					}
 				} elseif (isset($key['n'], $key['e'])) {
-					$publicKeys[] = (string) PublicKeyLoader::load([
+					// OJS 3.3 ships phpseclib 2, which has no PublicKeyLoader.
+					$rsa = new RSA();
+					$rsa->loadKey([
 						'n' => new BigInteger(JWT::urlsafeB64Decode($key['n']), 256),
 						'e' => new BigInteger(JWT::urlsafeB64Decode($key['e']), 256),
 					]);
+					$publicKeys[] = $rsa->getPublicKey();
 				}
 			}
 		} catch (GuzzleException $e) {
