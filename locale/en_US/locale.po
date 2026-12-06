@@ -92,6 +92,9 @@ msgstr "No user was found that matches your credentials."
 msgid "plugins.generic.openid.form.error.user.disabled"
 msgstr "This account has been disabled. Please contact the admins for assistance."
 
+msgid "plugins.generic.openid.form.error.user.mustChangePassword"
+msgstr "This account has to set a new password before it can be linked to an external provider. Please sign in with your password first and change it."
+
 msgid "plugins.generic.openid.form.error.invalid.credentials"
 msgstr "The password is incorrect."
 

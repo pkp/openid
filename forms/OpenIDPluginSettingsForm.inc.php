@@ -244,26 +244,8 @@ class OpenIDPluginSettingsForm extends Form
 	 *
 	 * @return mixed|null
 	 */
-	private function _loadOpenIdConfig(string $configUrl)
+	private function _loadOpenIdConfig(string $configUrl): ?array
 	{
-		$headers = [
-			'Accept' => 'application/json',
-		];
-
-		$httpClient = Application::get()->getHttpClient();
-		try {
-			$response = $httpClient->request(
-				'GET',
-				$configUrl,
-				[
-					'headers' => $headers,
-					'allow_redirects' => ['strict' => true],
-				]
-			);
-		} catch (ClientException $exception) {
-			return null;
-		}
-
-		return json_decode($response->getBody()->getContents(), true);
+		return OpenIDPlugin::loadOpenIdConfig($configUrl);
 	}
 }
