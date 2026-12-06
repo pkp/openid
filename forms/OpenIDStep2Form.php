@@ -142,13 +142,6 @@ class OpenIDStep2Form extends Form
 				$this->claims->username = mb_strtolower($given . $family, 'UTF-8');
 			}
 
-			// Sanitize all string values in claims
-			foreach (get_object_vars($this->claims) as $key => $value) {
-				if (is_string($value)) {
-					$this->claims->$key = htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
-				}
-			}
-
 			$this->_data = [
 				'username' => $this->claims->username,
 				'givenName' => $this->claims->givenName,
@@ -276,6 +269,10 @@ class OpenIDStep2Form extends Form
 			} elseif ($user->getDisabled()) {
 				// A disabled account must not gain a provider identity.
 				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.disabled'));
+			} elseif ($user->getMustChangePassword()) {
+				// The password was sent to the account owner in the clear, so it must not
+				// authorise a provider identity link that outlives a password change.
+				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.mustChangePassword'));
 			} else {
 				$valid = Validation::verifyPassword($user->getUsername(), $password, $user->getPassword(), $rehash);
 				if (!$valid) {
@@ -343,7 +340,7 @@ class OpenIDStep2Form extends Form
 					}
 					
 					// Checked again here, because execute() looks the account up itself.
-					if (isset($user) && $user->getDisabled()) {
+					if (isset($user) && ($user->getDisabled() || $user->getMustChangePassword())) {
 						$user = null;
 					}
 

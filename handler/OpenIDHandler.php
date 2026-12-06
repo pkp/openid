@@ -85,7 +85,12 @@ class OpenIDHandler extends Handler
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CONNECT_DATA);
 		}
 
-		$providerSettings = $settings['provider'][$selectedProvider];
+		$providerSettings = OpenIDPlugin::ensureIssuer(
+			$this->plugin,
+			$contextId,
+			$selectedProvider,
+			$settings['provider'][$selectedProvider]
+		);
 
 		$session = $request->getSession();
 		$pending = $session->get(OpenIDPlugin::SESSION_AUTH_REQUEST);
@@ -241,7 +246,7 @@ class OpenIDHandler extends Handler
 				$user->setFamilyName($claims->familyName, $sitePrimaryLocale);
 			}
 
-			if (!empty($claims->email) && !array_key_exists('email', $disabledFields) && Repo::user()->getByEmail($claims->email) === null) {
+			if (!empty($claims->email) && !array_key_exists('email', $disabledFields) && Repo::user()->getByEmail($claims->email, true) === null) {
 				$user->setEmail($claims->email);
 			}
 		}
@@ -458,12 +463,20 @@ class OpenIDHandler extends Handler
 
 		$expectedIssuer = $providerSettings['issuer'] ?? null;
 
+		// With no stored issuer there is nothing to compare the token against, so refuse
+		// it instead of silently skipping the check.
+		if (empty($expectedIssuer)) {
+			error_log($this->plugin->getName() . ' - no issuer is stored for this provider; refusing the id_token');
+
+			return null;
+		}
+
 		// Microsoft multi-tenant discovery returns the issuer with a {tenantid} placeholder
-		if ($expectedIssuer && str_contains($expectedIssuer, '{tenantid}')) {
+		if (str_contains($expectedIssuer, '{tenantid}')) {
 			$expectedIssuer = str_replace('{tenantid}', (string) ($payload['tid'] ?? ''), $expectedIssuer);
 		}
 
-		if ($expectedIssuer && ($payload['iss'] ?? null) !== $expectedIssuer) {
+		if (($payload['iss'] ?? null) !== $expectedIssuer) {
 			error_log($this->plugin->getName() . ' - id_token issuer mismatch');
 
 			return null;
