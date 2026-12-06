@@ -180,6 +180,29 @@ class OpenIDPlugin extends GenericPlugin
 				$settings['disableFields']['lastProvider'] = $user->getData('openid::lastProvider');
 				$settings['disableFields']['generateAPIKey'] = $settings['generateAPIKey'];
 				$templateMgr->assign('openIdDisableFields', $settings['disableFields']);
+
+				// The overridden profile templates read one flag per field.
+				// Without these the markup asks for variables that were never
+				// assigned, so every managed field renders editable.
+				$managed = function (string $field) use ($settings): bool {
+					return array_key_exists($field, $settings['disableFields'])
+						&& $settings['disableFields'][$field] == 1;
+				};
+
+				$templateMgr->assign(array(
+					'openIdGivenNameDisabledField' => $managed('givenName'),
+					'openIdFamilyNameDisabledField' => $managed('familyName'),
+					'openIdEmailDisabledField' => $managed('email'),
+				));
+
+				$this->refuseManagedFieldEdits(
+					array_merge(
+						$managed('givenName') ? array('givenName') : array(),
+						$managed('familyName') ? array('familyName') : array()
+					),
+					$managed('email')
+				);
+
 				HookRegistry::register('TemplateResource::getFilename', array($this, '_overridePluginTemplates'));
 			}
 
@@ -187,6 +210,63 @@ class OpenIDPlugin extends GenericPlugin
 		}
 
 		return $success;
+	}
+
+	/**
+	 * Keep a managed field out of the profile form's input.
+	 *
+	 * Marking the field read-only only dresses the markup; a request posted
+	 * straight to saveIdentity or saveContact still carries a value, and the
+	 * form writes it.
+	 *
+	 * Dropping the name from the list the form reads is not enough on its own.
+	 * The save path builds the form and calls readInputData() directly -
+	 * initData() only runs afterwards, to re-render - so a dropped field holds
+	 * no value at all. A required field then fails validation and the whole tab
+	 * becomes unsavable, and an optional one passes validation and is written
+	 * as null, deleting the stored value. So the stored value is seeded here,
+	 * in the same callback, before the name is dropped: the form validates,
+	 * execute() writes back what the provider last supplied, and the submitted
+	 * value is ignored.
+	 */
+	private function refuseManagedFieldEdits($identityFields, $emailManaged)
+	{
+		$drop = function ($managed) {
+			return function ($hookName, $args) use ($managed) {
+				$form = $args[0];
+				$vars = & $args[1];
+
+				$user = method_exists($form, 'getUser') ? $form->getUser() : null;
+				if (!$user) {
+					$user = Application::get()->getRequest()->getUser();
+				}
+
+				// With no user there are no stored values to put back, and
+				// dropping the names would erase the ones in the database.
+				if (!$user) {
+					return false;
+				}
+
+				foreach ($managed as $field) {
+					$form->setData(
+						$field,
+						$field === 'email' ? $user->getEmail() : $user->getData($field)
+					);
+				}
+
+				$vars = array_values(array_diff($vars, $managed));
+
+				return false;
+			};
+		};
+
+		if (!empty($identityFields)) {
+			HookRegistry::register('identityform::readuservars', $drop($identityFields));
+		}
+
+		if ($emailManaged) {
+			HookRegistry::register('contactform::readuservars', $drop(array('email')));
+		}
 	}
 
 	/**
