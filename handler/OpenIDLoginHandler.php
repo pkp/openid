@@ -28,6 +28,7 @@ use PKP\facades\Locale;
 use PKP\orcid\OrcidManager;
 use PKP\pages\login\LoginHandler;
 use PKP\security\Validation;
+use Throwable;
 
 class OpenIDLoginHandler extends LoginHandler
 {
@@ -59,8 +60,7 @@ class OpenIDLoginHandler extends LoginHandler
 	}
 
 	/**
-	 * Registers the reCAPTCHA script for ops other than
-	 * login/index and login/signIn, which core handles.
+	 * Registers the reCAPTCHA script for the legacyLogin context, which core does not cover.
 	 */
 	private function addRecaptchaScript(PKPRequest $request): void
 	{
@@ -194,22 +194,32 @@ class OpenIDLoginHandler extends LoginHandler
 
 	private function isTokenValid(string $token, array $providerSettings): ?bool 
 	{
-		$introspectionUrl = $providerSettings['introspectionUrl'];
+		$introspectionUrl = $providerSettings['introspectionUrl'] ?? null;
 
-		if (!isset($introspectionUrl)) {
+		if (!$introspectionUrl) {
 			return null;
 		}
-		
-		$clientId = $providerSettings['clientId'];
-		$clientSecret = $providerSettings['clientSecret'];
 
-		$response = Http::asForm()->post($introspectionUrl, [
-			'token' => $token,
-			'client_id' => $clientId,
-			'client_secret' => $clientSecret,
-		]);
+		$clientId = $providerSettings['clientId'] ?? '';
+		$clientSecret = $providerSettings['clientSecret'] ?? '';
 
-		$data = $response->json();
+		try {
+			$response = Http::asForm()->post($introspectionUrl, [
+				'token' => $token,
+				'client_id' => $clientId,
+				'client_secret' => $clientSecret,
+			]);
+
+			$data = $response->json();
+		} catch (Throwable $e) {
+			// The local session is already destroyed by the time we get here, so
+			// a provider that cannot be reached - maintenance, egress rules, DNS -
+			// must not turn signing out into an error page. Without the hint the
+			// provider just asks the user to confirm the sign-out itself.
+			error_log($this->plugin->getName() . ' - token introspection failed on sign-out: ' . $e->getMessage());
+
+			return null;
+		}
 
 		return isset($data['active']) && $data['active']; // Returns true if valid, false otherwise
 	}

@@ -316,6 +316,65 @@ class OpenIDPlugin extends GenericPlugin
 		if ($apiKeyManaged) {
 			Hook::add('User::APIProfile::BeforeFields', $this->noticeCallback('plugins.generic.openid.disables.fields.info.api'));
 		}
+
+		$this->refuseManagedFieldEdits($identityFields, $this->isFieldManaged($settings, 'email'));
+	}
+
+	/**
+	 * Keep a managed field out of the profile form's input.
+	 *
+	 * Marking the field read-only only dresses the markup; a request posted
+	 * straight to saveIdentity or saveContact still carries a value, and the
+	 * form writes it.
+	 *
+	 * Dropping the name from the list the form reads is not enough on its own.
+	 * The save path builds the form and calls readInputData() directly -
+	 * initData() only runs afterwards, to re-render - so a dropped field holds
+	 * no value at all. A required field then fails validation and the whole tab
+	 * becomes unsavable, and an optional one passes validation and is written
+	 * as null, deleting the stored value. So the stored value is seeded here,
+	 * in the same callback, before the name is dropped: the form validates,
+	 * execute() writes back what the provider last supplied, and the submitted
+	 * value is ignored.
+	 */
+	private function refuseManagedFieldEdits(array $identityFields, bool $emailManaged): void
+	{
+		$drop = function (array $managed): callable {
+			return function (string $hookName, array $args) use ($managed): bool {
+				$form = $args[0];
+				$vars = & $args[1];
+
+				$user = method_exists($form, 'getUser') ? $form->getUser() : null;
+				if (!$user) {
+					$user = Application::get()->getRequest()->getUser();
+				}
+
+				// With no user there are no stored values to put back, and
+				// dropping the names would erase the ones in the database.
+				if (!$user) {
+					return false;
+				}
+
+				foreach ($managed as $field) {
+					$form->setData(
+						$field,
+						$field === 'email' ? $user->getEmail() : $user->getData($field)
+					);
+				}
+
+				$vars = array_values(array_diff($vars, $managed));
+
+				return false;
+			};
+		};
+
+		if (!empty($identityFields)) {
+			Hook::add('identityform::readuservars', $drop($identityFields));
+		}
+
+		if ($emailManaged) {
+			Hook::add('contactform::readuservars', $drop(['email']));
+		}
 	}
 
 	private function noticeCallback(string ...$localeKeys): callable
@@ -441,6 +500,69 @@ class OpenIDPlugin extends GenericPlugin
 		return parent::manage($args, $request);
 	}
 
+	/**
+	 * Fetch a provider's .well-known/openid-configuration document.
+	 *
+	 * @return array|null The decoded document, or null when it cannot be read.
+	 */
+	public static function loadOpenIdConfig(string $configUrl): ?array
+	{
+		if (empty($configUrl)) {
+			return null;
+		}
+
+		try {
+			$response = Application::get()->getHttpClient()->request('GET', $configUrl, [
+				'headers' => ['Accept' => 'application/json'],
+				'allow_redirects' => ['strict' => true],
+			]);
+		} catch (\Throwable $e) {
+			// Also reached from the login path, so a provider that cannot be
+			// contacted must not become a fatal error.
+			return null;
+		}
+
+		$config = json_decode($response->getBody()->getContents(), true);
+
+		return is_array($config) ? $config : null;
+	}
+
+	/**
+	 * Make sure the provider has a recorded issuer, fetching it once if it has none.
+	 *
+	 * Installations configured before the issuer was recorded have no stored value,
+	 * and the id_token issuer check would refuse every sign-in - including users
+	 * already linked to the provider. Take it from the discovery document and keep
+	 * it, so those users keep working without the administrator re-saving settings.
+	 */
+	public static function ensureIssuer(OpenIDPlugin $plugin, ?int $contextId, string $providerName, array $providerSettings): array
+	{
+		if (!empty($providerSettings['issuer'])) {
+			return $providerSettings;
+		}
+
+		$config = self::loadOpenIdConfig($providerSettings['configUrl'] ?? '');
+		$issuer = $config['issuer'] ?? null;
+
+		if (empty($issuer)) {
+			return $providerSettings;
+		}
+
+		$providerSettings['issuer'] = $issuer;
+
+		// Persist through the stored value, never the array above: that one comes
+		// back from getOpenIDSettings() with the client secret decrypted, and
+		// saving it would write the secret out in the clear.
+		$stored = json_decode((string) $plugin->getSetting($contextId, 'openIDSettings'), true);
+
+		if (is_array($stored['provider'][$providerName] ?? null)) {
+			$stored['provider'][$providerName]['issuer'] = $issuer;
+			$plugin->updateSetting($contextId, 'openIDSettings', json_encode($stored), 'string');
+		}
+
+		return $providerSettings;
+	}
+
 	public static function getOpenIDSettings(OpenIDPlugin $plugin, ?int $contextId = null): ?array
 	{
 		$settingsJson = $plugin->getSetting($contextId, 'openIDSettings');
@@ -513,20 +635,15 @@ class OpenIDPlugin extends GenericPlugin
 			return null;
 		}
 
-		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
+		try {
+			return $encrypt
+				? Crypt::encryptString($string)
+				: Crypt::decryptString($string);
+		} catch (DecryptException $e) {
+			error_log($plugin->getName() . ' - a stored value could not be decrypted; it may predate this encryption or the app_key may have changed.');
 
-		if (!isset($settings['hashSecret'])) {
-			return $string;
+			return null;
 		}
-
-		$pwd = $settings['hashSecret'];
-		
-		$iv = substr($pwd, 0, 16);
-		$alg = 'AES-256-CBC';
-
-		return $encrypt
-			? openssl_encrypt($string, $alg, $pwd, 0, $iv)
-			: openssl_decrypt($string, $alg, $pwd, 0, $iv);
 	}
 
 	/**

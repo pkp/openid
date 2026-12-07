@@ -40,6 +40,7 @@ use PKP\notification\Notification;
 use APP\facades\Repo;
 use PKP\security\Role;
 use PKP\security\Validation;
+use PKP\user\Collector;
 use PKP\user\User;
 
 class OpenIDHandler extends Handler
@@ -78,20 +79,18 @@ class OpenIDHandler extends Handler
 		$contextId = $contextData->getId();
 		$contextPath = $contextData->getPath();
 
-		$error = $request->getUserVar('error');
-		$errorDescription = $request->getUserVar('error_description');
-
-		if ($error) {
-			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_API_RETURNED, "{$selectedProvider}: ($error) \"$errorDescription\"");
-		}
-		
 		$settings = OpenIDPlugin::getOpenIDSettings($this->plugin, $contextId);
 
 		if (!isset($settings['provider'][$selectedProvider])) {
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CONNECT_DATA);
 		}
 
-		$providerSettings = $settings['provider'][$selectedProvider];
+		$providerSettings = OpenIDPlugin::ensureIssuer(
+			$this->plugin,
+			$contextId,
+			$selectedProvider,
+			$settings['provider'][$selectedProvider]
+		);
 
 		$session = $request->getSession();
 		$pending = $session->get(OpenIDPlugin::SESSION_AUTH_REQUEST);
@@ -107,6 +106,15 @@ class OpenIDHandler extends Handler
 			error_log($this->plugin->getName() . ' - authorization state did not match the session');
 
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CONNECT_DATA);
+		}
+
+		// Only a caller that matched the session state may see a provider error.
+		$error = $request->getUserVar('error');
+
+		if ($error) {
+			$errorDescription = $request->getUserVar('error_description');
+
+			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_API_RETURNED, "{$selectedProvider}: ($error) \"$errorDescription\"");
 		}
 
 		$token = $this->getTokenViaAuthCode(
@@ -137,6 +145,15 @@ class OpenIDHandler extends Handler
 			$session->put(OpenIDPlugin::SESSION_PENDING_LINK, [
 				'provider' => $selectedProvider,
 				'id' => $userClaims->id,
+				// Kept so that Step 2 can put the provider's own value back over
+				// anything posted for a field the provider manages. The form is
+				// rebuilt from scratch on the POST, so without this the server has
+				// nothing to compare the submitted values against.
+				'claims' => [
+					'givenName' => $userClaims->givenName,
+					'familyName' => $userClaims->familyName,
+					'email' => $userClaims->email,
+				],
 			]);
 
 			$regForm = new OpenIDStep2Form($this->plugin, $selectedProvider, $userClaims);
@@ -150,7 +167,7 @@ class OpenIDHandler extends Handler
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_USER_DISABLED, $reason);
 		}
 
-		self::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true, true);
+		self::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true);
 
 		Validation::registerUserSession($user, $reason);
 
@@ -218,27 +235,35 @@ class OpenIDHandler extends Handler
 		ContextData $contextData,
 		string $selectedProvider,
 		bool $setProviderId = false,
-		bool $considerDisabledFields = false
+		bool $claimsAreUserSupplied = false
 	): void
 	{
 		$contextId = $contextData->getId();
 
 		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
 
-		$disabledFields = $considerDisabledFields ? ($settings['disableFields'] ?? []) : [];
+		// A managed field belongs to the provider. The notice the plugin shows
+		// on the profile says so in as many words - "the data will be synced
+		// whenever you log out and login again" - so provider claims must be
+		// allowed to write it. Skipping it here left the field frozen at
+		// whatever was first stored, with neither the user nor the provider
+		// able to correct it. The claims that must not overwrite a managed
+		// field are only the ones the Step 2 connect form collected from the
+		// user, which arrive here in a UserClaims built from posted data.
+		$protectedFields = $claimsAreUserSupplied ? ($settings['disableFields'] ?? []) : [];
 
 		if (($settings['providerSync'] ?? false) && $claims !== null) {
 			$sitePrimaryLocale = $contextData->getPrimaryLocale();
 
-			if (!empty($claims->givenName) && !array_key_exists('givenName', $disabledFields)) {
+			if (!empty($claims->givenName) && ($protectedFields['givenName'] ?? null) != 1) {
 				$user->setGivenName($claims->givenName, $sitePrimaryLocale);
 			}
 
-			if (!empty($claims->familyName) && !array_key_exists('familyName', $disabledFields)) {
+			if (!empty($claims->familyName) && ($protectedFields['familyName'] ?? null) != 1) {
 				$user->setFamilyName($claims->familyName, $sitePrimaryLocale);
 			}
 
-			if (!empty($claims->email) && !array_key_exists('email', $disabledFields) && Repo::user()->getByEmail($claims->email) === null) {
+			if (!empty($claims->email) && ($protectedFields['email'] ?? null) != 1 && Repo::user()->getByEmail($claims->email, true) === null) {
 				$user->setEmail($claims->email);
 			}
 		}
@@ -251,7 +276,7 @@ class OpenIDHandler extends Handler
 
 		if ($setProviderId && !empty($claims->id)) {
 			$user->setData(OpenIDPlugin::getOpenIDUserSetting($selectedProvider), $claims->id);
-			self::updateApiKey($plugin, $contextId, $user, $claims->id, $settings, $selectedProvider);
+			self::updateApiKey($plugin, $user, $settings);
 		}
 
 		Repo::user()->edit($user);
@@ -323,44 +348,41 @@ class OpenIDHandler extends Handler
 		return preg_match('#(\d{4}-\d{4}-\d{4}-\d{3}[\dX])#', $value, $matches) ? $matches[1] : $value;
 	}
 
-	private static function updateApiKey(OpenIDPlugin $plugin, ?int $contextId, User $user, string $providerId, array $settings, string $selectedProvider)
+	/**
+	 * Give the user a random API key, when the provider is configured to do so.
+	 */
+	private static function updateApiKey(OpenIDPlugin $plugin, User $user, array $settings)
 	{
-		if ($settings['generateAPIKey'] ?? false) {
-			$secret = Config::getVar('security', 'api_key_secret');
+		if (!($settings['generateAPIKey'] ?? false)) {
+			return;
+		}
 
-			if (!$secret) {
-				error_log($plugin->getName() . ' - api_key_secret not defined in configuration file');
-				return;
-			}
+		if (!Config::getVar('security', 'api_key_secret')) {
+			error_log($plugin->getName() . ' - api_key_secret not defined in configuration file');
 
-			if (!$user->getData('apiKey')) {
-				$user->setData('apiKeyEnabled', true);
-				$user->setData('apiKey', OpenIDPlugin::encryptOrDecrypt($plugin, $contextId, $providerId));
-			}
+			return;
+		}
+
+		if (!$user->getData('apiKey')) {
+			$user->setData('apiKeyEnabled', true);
+			$user->setData('apiKey', bin2hex(random_bytes(32)));
 		}
 	}
 
 	/**
-	 * Tries to find a user via OpenID credentials via user settings openid::{provider}
-	 * This is a very simple step, and it should be safe because the token is valid at this point.
-	 * If the token is invalid, the auth process stops before this function is called.
+	 * Find the account a provider identity belongs to, disabled accounts included.
 	 */
 	private function getUserViaProviderId(string $idClaim, string $selectedProvider): ?User
 	{
-		$userIds = Repo::user()->getCollector()
-			->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => $idClaim])
-			->getIds();
-		
-		if ($userIds->isNotEmpty()) {
-			return Repo::user()->get($userIds->firstOrFail());
-		}
+		foreach ([$idClaim, hash('sha256', $idClaim)] as $storedValue) {
+			$userIds = Repo::user()->getCollector()
+				->filterByStatus(Collector::STATUS_ALL)
+				->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => $storedValue])
+				->getIds();
 
-		$userIds = Repo::user()->getCollector()
-			->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => hash('sha256', $idClaim)])
-			->getIds();
-
-		if ($userIds->isNotEmpty()) {
-			return Repo::user()->get($userIds->firstOrFail());
+			if ($userIds->isNotEmpty()) {
+				return Repo::user()->get($userIds->firstOrFail(), true);
+			}
 		}
 
 		return null;
@@ -402,10 +424,30 @@ class OpenIDHandler extends Handler
 			$result = json_decode($result, true);
 
 			if (isset($result['access_token'])) {
+				// These are passed on to parameters typed string, so a provider that
+				// sends one as an array - the multivalued-mapper mistake again, this
+				// time on the token itself - would otherwise raise a TypeError, which
+				// is an Error and not an Exception, and answer the user with HTTP 500.
+				$single = function ($value) {
+					if (is_array($value)) {
+						$value = count($value) ? reset($value) : null;
+					}
+
+					return is_scalar($value) && !is_bool($value) ? (string) $value : null;
+				};
+
+				$accessToken = $single($result['access_token']);
+
+				if ($accessToken === null || $accessToken === '') {
+					error_log($this->plugin->getName() . ' - the token endpoint returned no usable access_token');
+
+					return null;
+				}
+
 				return [
-					'access_token' => $result['access_token'],
-					OpenIDPlugin::ID_TOKEN_NAME => $result[OpenIDPlugin::ID_TOKEN_NAME] ?? null,
-					'refresh_token' => $result['refresh_token'] ?? null,
+					'access_token' => $accessToken,
+					OpenIDPlugin::ID_TOKEN_NAME => $single($result[OpenIDPlugin::ID_TOKEN_NAME] ?? null),
+					'refresh_token' => $single($result['refresh_token'] ?? null),
 				];
 			}
 		} catch (GuzzleException $e) {
@@ -431,7 +473,17 @@ class OpenIDHandler extends Handler
 				return [];
 			}
 
-			return JWK::parseKeySet(json_decode($response->getBody()->getContents(), true) ?? [], 'RS256');
+			$jwks = json_decode($response->getBody()->getContents(), true);
+
+			if (!is_array($jwks)) {
+				// parseKeySet() takes a parameter typed array, so a gateway that
+				// answers 200 with a bare JSON string reached it as a TypeError.
+				error_log($this->plugin->getName() . ' - the JWKS endpoint did not return a JSON object');
+
+				return [];
+			}
+
+			return JWK::parseKeySet($jwks, 'RS256');
 		} catch (GuzzleException $e) {
 			error_log($this->plugin->getName() . ' - JWKS request failed: ' . $e->getMessage());
 		} catch (Exception $e) {
@@ -442,8 +494,7 @@ class OpenIDHandler extends Handler
 	}
 
 	/**
-	 * Validate the id_token and return its claims. Signature, `exp` and `nbf` come from
-	 * JWT::decode(), `iss`, `aud`, `azp` and `nonce` are checked here.
+	 * Validate the id_token and return its claims.
 	 *
 	 * @param array<string, Key> $keys Indexed by kid
 	 */
@@ -459,12 +510,20 @@ class OpenIDHandler extends Handler
 
 		$expectedIssuer = $providerSettings['issuer'] ?? null;
 
+		// With no stored issuer there is nothing to compare the token against, so refuse
+		// it instead of silently skipping the check.
+		if (empty($expectedIssuer)) {
+			error_log($this->plugin->getName() . ' - no issuer is stored for this provider; refusing the id_token');
+
+			return null;
+		}
+
 		// Microsoft multi-tenant discovery returns the issuer with a {tenantid} placeholder
-		if ($expectedIssuer && str_contains($expectedIssuer, '{tenantid}')) {
+		if (str_contains($expectedIssuer, '{tenantid}')) {
 			$expectedIssuer = str_replace('{tenantid}', (string) ($payload['tid'] ?? ''), $expectedIssuer);
 		}
 
-		if ($expectedIssuer && ($payload['iss'] ?? null) !== $expectedIssuer) {
+		if (($payload['iss'] ?? null) !== $expectedIssuer) {
 			error_log($this->plugin->getName() . ' - id_token issuer mismatch');
 
 			return null;
@@ -522,6 +581,15 @@ class OpenIDHandler extends Handler
 			}
 
 			$userInfo = json_decode($response->getBody()->getContents(), true);
+
+			if (!is_array($userInfo)) {
+				// A proxy, captive portal or WAF in front of the endpoint can
+				// answer 200 with an HTML body. Treating that as claims used to
+				// reach the mapper as null and end the sign-in with HTTP 500.
+				error_log($this->plugin->getName() . ' - the userinfo endpoint did not return a JSON object');
+
+				return null;
+			}
 
 			$claims = new UserClaims();
 			$claims->setValues($userInfo);
@@ -582,10 +650,11 @@ class OpenIDHandler extends Handler
 	 */
 	private function handleSSOError(Request $request, ?string $contextPath, string $error, $errorMsg = null)
 	{
-		$ssoErrors = ['sso_error' => htmlspecialchars($error, ENT_QUOTES, 'UTF-8')];
+		// Carried raw through the redirect; it is escaped where it is rendered.
+		$ssoErrors = ['sso_error' => $error];
 
 		if ($errorMsg) {
-			$ssoErrors['sso_error_msg'] = htmlspecialchars($errorMsg, ENT_QUOTES, 'UTF-8');
+			$ssoErrors['sso_error_msg'] = $errorMsg;
 		}
 
 		return $request->redirect($contextPath, 'login', null, null, $ssoErrors);
