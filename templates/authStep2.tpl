@@ -14,8 +14,6 @@
 	{include file="frontend/components/breadcrumbs.tpl" currentTitleKey="plugins.generic.openid.step2.title"}
 	<form class="cmp_form cmp_form oauth" id="oauth" method="post" action="{url page="openid" op="registerOrConnect"}">
 		{csrf}
-		<input type="hidden" name="oauthId" id="oauthId" value="{$oauthId}">
-		<input type="hidden" name="selectedProvider" id="selectedProvider" value="{$selectedProvider}">
 		<input type="hidden" name="returnTo" id="returnTo" value="{$returnTo}">
 
 		{if $siteTitle}
@@ -65,7 +63,7 @@
 									{translate key="common.required"}
 								</span>
 							</span>
-							<input type="text" name="givenName" id="givenName" value="{$givenName|escape}" maxlength="255" required aria-required="true">
+							<input type="text" name="givenName" id="givenName" value="{$givenName|escape}" maxlength="255" required aria-required="true"{if $openidIdentityFieldsGivenName} readonly{/if}>
 						</label>
 					</div>
 					<div class="family_name">
@@ -77,7 +75,7 @@
 									{translate key="common.required"}
 								</span>
 							</span>
-							<input type="text" name="familyName" id="familyName" value="{$familyName|escape}" maxlength="255">
+							<input type="text" name="familyName" id="familyName" value="{$familyName|escape}" maxlength="255" required aria-required="true"{if $openidIdentityFieldsFamilyName} readonly{/if}>
 						</label>
 					</div>
 					<div class="email">
@@ -89,7 +87,7 @@
 									{translate key="common.required"}
 								</span>
 							</span>
-							<input type="email" name="email" id="email" value="{$email|escape}" maxlength="90" required aria-required="true">
+							<input type="email" name="email" id="email" value="{$email|escape}" maxlength="90" required aria-required="true"{if $openidIdentityFieldsEmail} readonly{/if}>
 						</label>
 					</div>
 					<div class="username">
@@ -201,6 +199,27 @@
 					</div>
 				</fieldset>
 			{/if}
+			{* recaptcha spam blocker *}
+			{if $recaptchaPublicKey}
+				<fieldset class="recaptcha_wrapper">
+					<div class="fields">
+						<div class="recaptcha">
+							<div class="g-recaptcha" data-sitekey="{$recaptchaPublicKey|escape}"></div>
+							<label for="g-recaptcha-response" style="display:none;" hidden>Recaptcha response</label>
+						</div>
+					</div>
+				</fieldset>
+			{/if}
+
+			{* altcha spam blocker *}
+			{if $altchaEnabled}
+				<fieldset class="altcha_wrapper">
+					<div class="fields">
+						<altcha-widget challengejson='{$altchaChallenge|@json_encode}' floating></altcha-widget>
+					</div>
+				</fieldset>
+			{/if}
+
 			<div class="buttons">
 				<button class="submit" type="submit" name="register">
 					{translate key="plugins.generic.openid.step2.complete.btn"}
