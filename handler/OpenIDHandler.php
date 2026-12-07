@@ -32,12 +32,13 @@ use APP\template\TemplateManager;
 use Exception;
 use Firebase\JWT\JWT;
 use GuzzleHttp\Exception\GuzzleException;
-use phpseclib\Crypt\RSA;
-use phpseclib\Math\BigInteger;
+use phpseclib3\Crypt\PublicKeyLoader;
+use phpseclib3\Math\BigInteger;
 use PKP\config\Config;
 use APP\facades\Repo;
 use PKP\security\Role;
 use PKP\security\Validation;
+use PKP\user\Collector;
 use PKP\session\SessionManager;
 use PKP\user\User;
 
@@ -59,7 +60,7 @@ class OpenIDHandler extends Handler
 	/**
 	 * This function is called via OpenID provider redirect URL.
 	 * It receives the authentication code via the get parameter and uses $this->_getTokenViaAuthCode to exchange the code into a JWT
-	 * The JWT is validated with the public key of the server fetched by $this->_getOpenIDAuthenticationCert.
+	 * The id_token is validated against the provider's JWKS fetched by $this->getSigningKeys.
 	 * If the JWT and the key are successfully retrieved, the JWT is validated and extracted using $this->_validateAndExtractToken.
 	 *
 	 * If no user was found with the provided OpenID identifier a second step is called to connect a local account with the OpenID account, or to register a
@@ -80,38 +81,82 @@ class OpenIDHandler extends Handler
 		$contextId = $contextData->getId();
 		$contextPath = $contextData->getPath();
 
-		$error = $request->getUserVar('error');
-		$errorDescription = $request->getUserVar('error_description');
-
-		if ($error) {
-			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_API_RETURNED, "{$selectedProvider}: ($error) \"$errorDescription\"");
-		}
-		
 		$settings = OpenIDPlugin::getOpenIDSettings($this->plugin, $contextId);
 
 		if (!isset($settings['provider'][$selectedProvider])) {
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CONNECT_DATA);
 		}
 
-		$providerSettings = $settings['provider'][$selectedProvider];
+		$providerSettings = OpenIDPlugin::ensureIssuer(
+			$this->plugin,
+			$contextId,
+			$selectedProvider,
+			$settings['provider'][$selectedProvider]
+		);
 
-		$token = $this->getTokenViaAuthCode($providerSettings, $request->getUserVar('code'), $selectedProvider);
+		$sessionManager = SessionManager::getManager();
+		$session = $sessionManager->getUserSession();
+
+		$pending = $session->getSessionVar(OpenIDPlugin::SESSION_AUTH_REQUEST);
+		$pending = is_array($pending) ? $pending : [];
+		$authRequest = $pending[$selectedProvider] ?? null;
+
+		// Consume the slot before validating, so a replay cannot reuse it
+		unset($pending[$selectedProvider]);
+		$session->setSessionVar(OpenIDPlugin::SESSION_AUTH_REQUEST, $pending);
+
+		if (!is_array($authRequest)
+			|| !is_string($request->getUserVar('state'))
+			|| !hash_equals((string) $authRequest['state'], (string) $request->getUserVar('state'))) {
+			error_log($this->plugin->getName() . ' - authorization state did not match the session');
+
+			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CONNECT_DATA);
+		}
+
+		// Only a caller that matched the session state may see a provider error.
+		$error = $request->getUserVar('error');
+
+		if ($error) {
+			$errorDescription = $request->getUserVar('error_description');
+
+			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_API_RETURNED, "{$selectedProvider}: ($error) \"$errorDescription\"");
+		}
+
+		$token = $this->getTokenViaAuthCode(
+			$providerSettings,
+			$request->getUserVar('code'),
+			$authRequest['redirectUri'],
+			$authRequest['codeVerifier']
+		);
+
 		if (!$token) {
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CONNECT_KEY);
 		}
 
-		$userClaims = $this->getCompleteClaims($providerSettings, $token);
+		$userClaims = $this->getCompleteClaims($providerSettings, $token, $authRequest['nonce']);
 
 		if (!$userClaims || $userClaims->isEmpty()) {
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_CERTIFICATION);
 		}
 
-		$sessionManager = SessionManager::getManager();
-
 		$user = $this->getUserViaProviderId($userClaims->id, $selectedProvider);
 		if (!$user) {
-			$session = $sessionManager->getUserSession();
 			$session->setSessionVar(OpenIDPlugin::ID_TOKEN_NAME, OpenIDPlugin::encryptOrDecrypt($this->plugin, $contextId, $token[OpenIDPlugin::ID_TOKEN_NAME]));
+
+			// The identity stays on the server, the form only collects the account details
+			$session->setSessionVar(OpenIDPlugin::SESSION_PENDING_LINK, [
+				'provider' => $selectedProvider,
+				'id' => $userClaims->id,
+				// Kept so that Step 2 can put the provider's own value back over
+				// anything posted for a field the provider manages. The form is
+				// rebuilt from scratch on the POST, so without this the server has
+				// nothing to compare the submitted values against.
+				'claims' => [
+					'givenName' => $userClaims->givenName,
+					'familyName' => $userClaims->familyName,
+					'email' => $userClaims->email,
+				],
+			]);
 
 			$regForm = new OpenIDStep2Form($this->plugin, $selectedProvider, $userClaims);
 			$regForm->initData();
@@ -124,10 +169,9 @@ class OpenIDHandler extends Handler
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_USER_DISABLED, $reason);
 		}
 
-		self::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true, true);
+		self::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true);
 		Validation::registerUserSession($user, $reason);
 
-		$session = $sessionManager->getUserSession();
 		$session->setSessionVar(OpenIDPlugin::ID_TOKEN_NAME, OpenIDPlugin::encryptOrDecrypt($this->plugin, $contextId, $token[OpenIDPlugin::ID_TOKEN_NAME]));
 
 		if ($user->hasRole(
@@ -167,6 +211,12 @@ class OpenIDHandler extends Handler
 			return $request->redirect($contextPath, 'login');
 		}
 
+		$session = SessionManager::getManager()->getUserSession();
+
+		if (!is_array($session->getSessionVar(OpenIDPlugin::SESSION_PENDING_LINK))) {
+			return $request->redirect($contextPath, 'login');
+		}
+
 		$regForm = new OpenIDStep2Form($this->plugin);
 		$regForm->readInputData();
 		if (!$regForm->validate()) {
@@ -188,26 +238,34 @@ class OpenIDHandler extends Handler
 		ContextData $contextData,
 		string $selectedProvider,
 		bool $setProviderId = false,
-		bool $considerDisabledFields = false
+		bool $claimsAreUserSupplied = false
 	): void 
 	{
 		$contextId = $contextData->getId();
 		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
 
-		$disabledFields = $considerDisabledFields ? ($settings['disableFields'] ?? []) : [];
+		// A managed field belongs to the provider. The notice the plugin shows
+		// on the profile says so in as many words - "the data will be synced
+		// whenever you log out and login again" - so provider claims must be
+		// allowed to write it. Skipping it here left the field frozen at
+		// whatever was first stored, with neither the user nor the provider
+		// able to correct it. The claims that must not overwrite a managed
+		// field are only the ones the Step 2 connect form collected from the
+		// user, which arrive here in a UserClaims built from posted data.
+		$protectedFields = $claimsAreUserSupplied ? ($settings['disableFields'] ?? []) : [];
 
 		if (($settings['providerSync'] ?? false) && $claims !== null) {
 			$sitePrimaryLocale = $contextData->getPrimaryLocale();
 
-			if (!empty($claims->givenName) && !array_key_exists('givenName', $disabledFields)) {
+			if (!empty($claims->givenName) && ($protectedFields['givenName'] ?? null) != 1) {
 				$user->setGivenName($claims->givenName, $sitePrimaryLocale);
 			}
 
-			if (!empty($claims->familyName) && !array_key_exists('familyName', $disabledFields)) {
+			if (!empty($claims->familyName) && ($protectedFields['familyName'] ?? null) != 1) {
 				$user->setFamilyName($claims->familyName, $sitePrimaryLocale);
 			}
 
-			if (!empty($claims->email) && !array_key_exists('email', $disabledFields) && Repo::user()->getByEmail($claims->email) === null) {
+			if (!empty($claims->email) && ($protectedFields['email'] ?? null) != 1 && Repo::user()->getByEmail($claims->email, true) === null) {
 				$user->setEmail($claims->email);
 			}
 
@@ -220,48 +278,56 @@ class OpenIDHandler extends Handler
 
 		if ($setProviderId && !empty($claims->id)) {
 			$user->setData(OpenIDPlugin::getOpenIDUserSetting($selectedProvider), $claims->id);
-			self::updateApiKey($plugin, $contextId, $user, $claims->id, $settings, $selectedProvider);
+			self::updateApiKey($plugin, $user, $settings);
 		}
 
 		Repo::user()->edit($user);
 	}
 
-	private static function updateApiKey(OpenIDPlugin $plugin, int $contextId, User $user, string $providerId, array $settings, string $selectedProvider)
+	/**
+	 * Give the user an API key, when the provider is configured to do so.
+	 *
+	 * The key is random, as core's own APIProfileForm makes it. Deriving it from the
+	 * provider identifier would make it guessable from public information: an ORCID iD,
+	 * for one, is published by design. It is also only issued once, instead of being
+	 * replaced on every sign-in.
+	 */
+	private static function updateApiKey(OpenIDPlugin $plugin, User $user, array $settings)
 	{
-		if ($settings['generateAPIKey'] ?? false) {
-			$secret = Config::getVar('security', 'api_key_secret');
+		if (!($settings['generateAPIKey'] ?? false)) {
+			return;
+		}
 
-			if (!$secret) {
-				error_log($plugin->getName() . ' - api_key_secret not defined in configuration file');
-				return;
-			}
+		if (!Config::getVar('security', 'api_key_secret')) {
+			error_log($plugin->getName() . ' - api_key_secret not defined in configuration file');
 
+			return;
+		}
+
+		if (!$user->getData('apiKey')) {
 			$user->setData('apiKeyEnabled', true);
-			$user->setData('apiKey', OpenIDPlugin::encryptOrDecrypt($plugin, $contextId, $providerId));
+			$user->setData('apiKey', bin2hex(random_bytes(32)));
 		}
 	}
 
 	/**
-	 * Tries to find a user via OpenID credentials via user settings openid::{provider}
-	 * This is a very simple step, and it should be safe because the token is valid at this point.
-	 * If the token is invalid, the auth process stops before this function is called.
+	 * Find the account a provider identity belongs to.
+	 *
+	 * Disabled accounts are included, so that the caller reports the account as disabled
+	 * instead of offering to register or connect a second one. The settings filter takes
+	 * a name => value map; the hashed lookup used to pass a list, so it never matched.
 	 */
 	private function getUserViaProviderId(string $idClaim, string $selectedProvider): ?User
 	{
-		$userIds = Repo::user()->getCollector()
-			->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => $idClaim])
-			->getIds();
-		
-		if ($userIds->isNotEmpty()) {
-			return Repo::user()->get($userIds->firstOrFail());
-		}
+		foreach ([$idClaim, hash('sha256', $idClaim)] as $storedValue) {
+			$userIds = Repo::user()->getCollector()
+				->filterByStatus(Collector::STATUS_ALL)
+				->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => $storedValue])
+				->getIds();
 
-		$userIds = Repo::user()->getCollector()
-			->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider), hash('sha256', $idClaim)])
-			->getIds();
-
-		if ($userIds->isNotEmpty()) {
-			return Repo::user()->get($userIds->firstOrFail());
+			if ($userIds->isNotEmpty()) {
+				return Repo::user()->get($userIds->firstOrFail(), true);
+			}
 		}
 
 		return null;
@@ -272,7 +338,7 @@ class OpenIDHandler extends Handler
 	 * An array with the access_token, id_token and/or refresh_token is returned on success, otherwise null.
 	 * The OpenID implementation differs a bit between the providers. Some use an id_token, others a refresh token.
 	 */
-	private function getTokenViaAuthCode(array $providerSettings, string $authorizationCode, string $selectedProvider): ?array
+	private function getTokenViaAuthCode(array $providerSettings, string $authorizationCode, string $redirectUri, string $codeVerifier): ?array
 	{
 		$httpClient = Application::get()->getHttpClient();
 		$params = [
@@ -280,13 +346,8 @@ class OpenIDHandler extends Handler
 			'grant_type' => 'authorization_code',
 			'client_id' => $providerSettings['clientId'],
 			'client_secret' => $providerSettings['clientSecret'],
-			'redirect_uri' => Application::get()->getRequest()->url(
-				null,
-				'openid',
-				'doAuthentication',
-				null,
-				['provider' => $selectedProvider]
-			),
+			'redirect_uri' => $redirectUri,
+			'code_verifier' => $codeVerifier,
 		];
 
 		try {
@@ -308,10 +369,30 @@ class OpenIDHandler extends Handler
 			$result = json_decode($result, true);
 
 			if (isset($result['access_token'])) {
+				// These are passed on to parameters typed string, so a provider that
+				// sends one as an array - the multivalued-mapper mistake again, this
+				// time on the token itself - would otherwise raise a TypeError, which
+				// is an Error and not an Exception, and answer the user with HTTP 500.
+				$single = function ($value) {
+					if (is_array($value)) {
+						$value = count($value) ? reset($value) : null;
+					}
+
+					return is_scalar($value) && !is_bool($value) ? (string) $value : null;
+				};
+
+				$accessToken = $single($result['access_token']);
+
+				if ($accessToken === null || $accessToken === '') {
+					error_log($this->plugin->getName() . ' - the token endpoint returned no usable access_token');
+
+					return null;
+				}
+
 				return [
-					'access_token' => $result['access_token'],
-					OpenIDPlugin::ID_TOKEN_NAME => $result[OpenIDPlugin::ID_TOKEN_NAME] ?? null,
-					'refresh_token' => $result['refresh_token'] ?? null,
+					'access_token' => $accessToken,
+					OpenIDPlugin::ID_TOKEN_NAME => $single($result[OpenIDPlugin::ID_TOKEN_NAME] ?? null),
+					'refresh_token' => $single($result['refresh_token'] ?? null),
 				];
 			}
 		} catch (GuzzleException $e) {
@@ -322,88 +403,134 @@ class OpenIDHandler extends Handler
 	}
 
 	/**
-	 * This function uses the certs endpoint of the openid provider to get the server certificate.
-	 * There are provider-specific differences in case of the certificate.
+	 * Fetch the provider's RS256 signing keys from its JWKS endpoint, as PEM.
 	 *
-	 * E.g.
-	 * - Keycloak uses x5c as certificate format which included the cert.
-	 * - Other vendors provide the cert modulus and exponent and the cert has to be created via phpseclib/RSA
+	 * Uses the core's phpseclib, so the plugin needs no dependency of its own.
 	 *
-	 * If no key is found, null is returned
+	 * @return string[] Empty if it cannot be retrieved or parsed
 	 */
-	private function getOpenIDAuthenticationCert(?array $providerSettings): ?array
+	private function getSigningKeys(array $providerSettings): array
 	{
-		$httpClient = Application::get()->getHttpClient();
 		$publicKeys = [];
-		$beginCert = '-----BEGIN CERTIFICATE-----';
-		$endCert = '-----END CERTIFICATE----- ';
 
 		try {
-			$response = $httpClient->request('GET', $providerSettings['certUrl']);
+			$response = Application::get()->getHttpClient()->request('GET', $providerSettings['certUrl'] ?? '');
+
 			if ($response->getStatusCode() != 200) {
-				error_log($this->plugin->getName() . ' - Guzzle Response != 200: ' . $response->getStatusCode());
-				return null;
+				error_log($this->plugin->getName() . ' - JWKS request returned ' . $response->getStatusCode());
+
+				return [];
 			}
 
-			$result = $response->getBody()->getContents();
-			$arr = json_decode($result, true);
+			$jwks = json_decode($response->getBody()->getContents(), true);
 
-			if (!isset($arr['keys'])) {
-				return null;
+			if (!is_array($jwks)) {
+				error_log($this->plugin->getName() . ' - the JWKS endpoint did not return a JSON object');
+
+				return [];
 			}
 
-			foreach ($arr['keys'] as $key) {
-				if (($key['alg'] ?? null) == 'RS256' || ($key['kty'] ?? null) == 'RSA') {
-					if (is_array($key['x5c'] ?? null)) {
-						foreach ($key['x5c'] as $n) {
-							if (!empty($n)) {
-								$publicKeys[] = $beginCert . PHP_EOL . $n . PHP_EOL . $endCert;
-							}
+			foreach ($jwks['keys'] ?? [] as $key) {
+				// Compare, do not assign: only RSA keys can carry an RS256 signature
+				if (($key['kty'] ?? null) !== 'RSA' || (isset($key['alg']) && $key['alg'] !== 'RS256')) {
+					continue;
+				}
+
+				if (is_array($key['x5c'] ?? null)) {
+					foreach ($key['x5c'] as $cert) {
+						if (!empty($cert)) {
+							$publicKeys[] = '-----BEGIN CERTIFICATE-----' . PHP_EOL
+								. chunk_split($cert, 64, PHP_EOL)
+								. '-----END CERTIFICATE-----' . PHP_EOL;
 						}
-					} elseif (isset($key['n'], $key['e'])) {
-						$rsa = new RSA();
-						$modulus = new BigInteger(JWT::urlsafeB64Decode($key['n']), 256);
-						$exponent = new BigInteger(JWT::urlsafeB64Decode($key['e']), 256);
-						$rsa->loadKey(['n' => $modulus, 'e' => $exponent]);
-						$publicKeys[] = $rsa->getPublicKey();
 					}
+				} elseif (isset($key['n'], $key['e'])) {
+					$publicKeys[] = (string) PublicKeyLoader::load([
+						'n' => new BigInteger(JWT::urlsafeB64Decode($key['n']), 256),
+						'e' => new BigInteger(JWT::urlsafeB64Decode($key['e']), 256),
+					]);
 				}
 			}
 		} catch (GuzzleException $e) {
-			error_log($this->plugin->getName() . ' - Guzzle Exception thrown: ' . $e->getMessage());
+			error_log($this->plugin->getName() . ' - JWKS request failed: ' . $e->getMessage());
+		} catch (Exception $e) {
+			error_log($this->plugin->getName() . ' - JWKS could not be parsed: ' . $e->getMessage());
 		}
 
 		return $publicKeys;
 	}
 
 	/**
-	 * Validates the token via JWT and public key and returns the token claims data as array.
-	 * In case of an error null is returned
+	 * Validate the id_token and return its claims.
+	 *
+	 * @param string[] $keys The provider's signing keys, as PEM
 	 */
-	private function getClaimsFromJwt(array $token, array $publicKeys): ?UserClaims
+	private function getClaimsFromIdToken(string $idToken, array $keys, array $providerSettings, ?string $expectedNonce): ?UserClaims
 	{
-		foreach ($publicKeys as $publicKey) {
-			foreach ($token as $t) {
-				try {
-					if ($t) {
-						$jwtPayload = JWT::decode($t, new \Firebase\JWT\Key($publicKey, 'RS256'));
+		$payload = null;
+		$lastError = 'no signing key matched';
 
-						if ($jwtPayload) {
-							$claimsParams = (array)$jwtPayload;
-
-							$claims = new UserClaims();
-							$claims->setValues($claimsParams);
-
-							return $claims;
-						}
-					}
-				} catch (Exception $e) {
-					continue;
-				}
+		foreach ($keys as $publicKey) {
+			try {
+				$payload = (array) JWT::decode($idToken, $publicKey, ['RS256']);
+				break;
+			} catch (Exception $e) {
+				$lastError = $e->getMessage();
 			}
 		}
 
-		return null;
+		if ($payload === null) {
+			error_log($this->plugin->getName() . ' - id_token rejected: ' . $lastError);
+
+			return null;
+		}
+
+		$expectedIssuer = $providerSettings['issuer'] ?? null;
+
+		// With no stored issuer there is nothing to compare the token against, so refuse
+		// it instead of silently skipping the check.
+		if (empty($expectedIssuer)) {
+			error_log($this->plugin->getName() . ' - no issuer is stored for this provider; refusing the id_token');
+
+			return null;
+		}
+
+		// Microsoft multi-tenant discovery returns the issuer with a {tenantid} placeholder
+		if (str_contains($expectedIssuer, '{tenantid}')) {
+			$expectedIssuer = str_replace('{tenantid}', (string) ($payload['tid'] ?? ''), $expectedIssuer);
+		}
+
+		if (($payload['iss'] ?? null) !== $expectedIssuer) {
+			error_log($this->plugin->getName() . ' - id_token issuer mismatch');
+
+			return null;
+		}
+
+		$clientId = $providerSettings['clientId'] ?? '';
+		$audiences = (array) ($payload['aud'] ?? []);
+
+		if (!in_array($clientId, $audiences, true)) {
+			error_log($this->plugin->getName() . ' - id_token was not issued for this client');
+
+			return null;
+		}
+
+		if (count($audiences) > 1 && ($payload['azp'] ?? null) !== $clientId) {
+			error_log($this->plugin->getName() . ' - id_token azp mismatch');
+
+			return null;
+		}
+
+		if ($expectedNonce !== null && !hash_equals($expectedNonce, (string) ($payload['nonce'] ?? ''))) {
+			error_log($this->plugin->getName() . ' - id_token nonce mismatch');
+
+			return null;
+		}
+
+		$claims = new UserClaims();
+		$claims->setValues($payload);
+
+		return $claims;
 	}
 
 	/**
@@ -432,6 +559,15 @@ class OpenIDHandler extends Handler
 
 			$userInfo = json_decode($response->getBody()->getContents(), true);
 
+			if (!is_array($userInfo)) {
+				// A proxy, captive portal or WAF in front of the endpoint can
+				// answer 200 with an HTML body. Treating that as claims used to
+				// reach the mapper as null and end the sign-in with HTTP 500.
+				error_log($this->plugin->getName() . ' - the userinfo endpoint did not return a JSON object');
+
+				return null;
+			}
+
 			$claims = new UserClaims();
 			$claims->setValues($userInfo);
 
@@ -442,25 +578,47 @@ class OpenIDHandler extends Handler
 		}
 	}
 
-	private function getCompleteClaims(array $providerSettings, array $token): ?UserClaims
+	private function getCompleteClaims(array $providerSettings, array $token, ?string $expectedNonce = null): ?UserClaims
 	{
 		$retUserClaims = new UserClaims();
 
-		$publicKey = $this->getOpenIDAuthenticationCert($providerSettings);
+		if (empty($token[OpenIDPlugin::ID_TOKEN_NAME])) {
+			error_log($this->plugin->getName() . ' - provider returned no id_token');
 
-		if (!$publicKey) {
 			return null;
 		}
 
-		$jwtClaims = $this->getClaimsFromJwt($token, $publicKey);
+		$keys = $this->getSigningKeys($providerSettings);
 
-		if ($jwtClaims != null) {
-			$retUserClaims->merge($jwtClaims);
+		if (empty($keys)) {
+			return null;
 		}
+
+		$jwtClaims = $this->getClaimsFromIdToken(
+			$token[OpenIDPlugin::ID_TOKEN_NAME],
+			$keys,
+			$providerSettings,
+			$expectedNonce
+		);
+
+		if ($jwtClaims === null) {
+			return null;
+		}
+
+		$retUserClaims->merge($jwtClaims);
 
 		if (!$retUserClaims->isComplete()) {
 			$userInfoClaims = $this->getClaimsFromUserInfo($providerSettings, $token);
-			$retUserClaims->merge($userInfoClaims); // Merge UserInfo claims into JWT claims
+
+			if ($userInfoClaims) {
+				if ($userInfoClaims->id !== $jwtClaims->id) {
+					error_log($this->plugin->getName() . ' - UserInfo describes a different subject than the id_token');
+
+					return null;
+				}
+
+				$retUserClaims->merge($userInfoClaims); // Merge UserInfo claims into JWT claims
+			}
 		}
 
 		return $retUserClaims;
@@ -471,10 +629,11 @@ class OpenIDHandler extends Handler
 	 */
 	private function handleSSOError(Request $request, ?string $contextPath, string $error, $errorMsg = null)
 	{
-		$ssoErrors = ['sso_error' => htmlspecialchars($error, ENT_QUOTES, 'UTF-8')];
+		// Carried raw through the redirect; it is escaped where it is rendered.
+		$ssoErrors = ['sso_error' => $error];
 
 		if ($errorMsg) {
-			$ssoErrors['sso_error_msg'] = htmlspecialchars($errorMsg, ENT_QUOTES, 'UTF-8');
+			$ssoErrors['sso_error_msg'] = $errorMsg;
 		}
 
 		return $request->redirect($contextPath, 'login', null, null, $ssoErrors);
