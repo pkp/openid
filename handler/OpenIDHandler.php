@@ -147,6 +147,15 @@ class OpenIDHandler extends Handler
 			$session->setSessionVar(OpenIDPlugin::SESSION_PENDING_LINK, [
 				'provider' => $selectedProvider,
 				'id' => $userClaims->id,
+				// Kept so that Step 2 can put the provider's own value back over
+				// anything posted for a field the provider manages. The form is
+				// rebuilt from scratch on the POST, so without this the server has
+				// nothing to compare the submitted values against.
+				'claims' => [
+					'givenName' => $userClaims->givenName,
+					'familyName' => $userClaims->familyName,
+					'email' => $userClaims->email,
+				],
 			]);
 
 			$regForm = new OpenIDStep2Form($this->plugin, $selectedProvider, $userClaims);
@@ -160,7 +169,7 @@ class OpenIDHandler extends Handler
 			return $this->handleSSOError($request, $contextPath, OpenIDPlugin::SSO_ERROR_USER_DISABLED, $reason);
 		}
 
-		self::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true, true);
+		self::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true);
 		Validation::registerUserSession($user, $reason);
 
 		$session->setSessionVar(OpenIDPlugin::ID_TOKEN_NAME, OpenIDPlugin::encryptOrDecrypt($this->plugin, $contextId, $token[OpenIDPlugin::ID_TOKEN_NAME]));
@@ -229,26 +238,34 @@ class OpenIDHandler extends Handler
 		ContextData $contextData,
 		string $selectedProvider,
 		bool $setProviderId = false,
-		bool $considerDisabledFields = false
+		bool $claimsAreUserSupplied = false
 	): void 
 	{
 		$contextId = $contextData->getId();
 		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
 
-		$disabledFields = $considerDisabledFields ? ($settings['disableFields'] ?? []) : [];
+		// A managed field belongs to the provider. The notice the plugin shows
+		// on the profile says so in as many words - "the data will be synced
+		// whenever you log out and login again" - so provider claims must be
+		// allowed to write it. Skipping it here left the field frozen at
+		// whatever was first stored, with neither the user nor the provider
+		// able to correct it. The claims that must not overwrite a managed
+		// field are only the ones the Step 2 connect form collected from the
+		// user, which arrive here in a UserClaims built from posted data.
+		$protectedFields = $claimsAreUserSupplied ? ($settings['disableFields'] ?? []) : [];
 
 		if (($settings['providerSync'] ?? false) && $claims !== null) {
 			$sitePrimaryLocale = $contextData->getPrimaryLocale();
 
-			if (!empty($claims->givenName) && !array_key_exists('givenName', $disabledFields)) {
+			if (!empty($claims->givenName) && ($protectedFields['givenName'] ?? null) != 1) {
 				$user->setGivenName($claims->givenName, $sitePrimaryLocale);
 			}
 
-			if (!empty($claims->familyName) && !array_key_exists('familyName', $disabledFields)) {
+			if (!empty($claims->familyName) && ($protectedFields['familyName'] ?? null) != 1) {
 				$user->setFamilyName($claims->familyName, $sitePrimaryLocale);
 			}
 
-			if (!empty($claims->email) && !array_key_exists('email', $disabledFields) && Repo::user()->getByEmail($claims->email, true) === null) {
+			if (!empty($claims->email) && ($protectedFields['email'] ?? null) != 1 && Repo::user()->getByEmail($claims->email, true) === null) {
 				$user->setEmail($claims->email);
 			}
 

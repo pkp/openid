@@ -173,6 +173,8 @@ class OpenIDStep2Form extends Form
 			]
 		);
 
+		$this->applyManagedClaims();
+
 		// The validators read these from the form data.
 		if (self::isCaptchaEnabled()) {
 			$this->readUserVars(['g-recaptcha-response']);
@@ -185,6 +187,39 @@ class OpenIDStep2Form extends Form
 				array_keys((array)$this->getData('reviewerGroup'))
 			)
 		);
+	}
+
+	/**
+	 * Put the provider's own values back over anything posted for a managed field.
+	 *
+	 * `disableFields` says the provider owns these fields. The form still shows
+	 * them, and marking them read-only in the markup does not stop a request
+	 * posted straight at registerOrConnect from carrying its own values. That is
+	 * how a registration could store a name or an address the provider never
+	 * sent - and keep it, because the provider's later claims are then applied
+	 * to a field that already holds something the provider did not choose.
+	 *
+	 * The value is seeded rather than dropped from the input: these fields are
+	 * required, so dropping one would only make registration impossible. A field
+	 * the provider sent nothing for is left to the user, for the same reason.
+	 */
+	private function applyManagedClaims(): void
+	{
+		$settings = OpenIDPlugin::getOpenIDSettings($this->plugin, $this->contextId);
+		$disableFields = $settings['disableFields'] ?? [];
+
+		if (empty($disableFields)) {
+			return;
+		}
+
+		$pendingLink = SessionManager::getManager()->getUserSession()->getSessionVar(OpenIDPlugin::SESSION_PENDING_LINK);
+		$claims = is_array($pendingLink) ? ($pendingLink['claims'] ?? []) : [];
+
+		foreach (['givenName', 'familyName', 'email'] as $field) {
+			if (($disableFields[$field] ?? null) == 1 && !empty($claims[$field])) {
+				$this->setData($field, $claims[$field]);
+			}
+		}
 	}
 
 	public static function isCaptchaEnabled(): bool
@@ -299,7 +334,7 @@ class OpenIDStep2Form extends Form
 					->getIds();
 			}
 
-			$considerDisabledFieldsInUpdate = false;
+			$claimsAreUserSupplied = false;
 
 			if ($userIds->isEmpty()) {
 				if ($register) {
@@ -334,7 +369,7 @@ class OpenIDStep2Form extends Form
 						$result = true;
 					}
 
-					$considerDisabledFieldsInUpdate = true;
+					$claimsAreUserSupplied = true;
 				}
 
 				if ($result && isset($user)) {
@@ -344,7 +379,7 @@ class OpenIDStep2Form extends Form
 
 					$contextData = OpenIDPlugin::getContextData(Application::get()->getRequest());
 
-					OpenIDHandler::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true, $considerDisabledFieldsInUpdate);
+					OpenIDHandler::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true, $claimsAreUserSupplied);
 					$reason = null;
 					Validation::registerUserSession($user, $reason);
 
