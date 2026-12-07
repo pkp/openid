@@ -90,12 +90,12 @@
 			<li class="margin-top-30"><strong>{translate key='plugins.generic.openid.select.provider.help'}</strong></li>
 			{foreach from=$linkList key=name item=url}
 				{if $name == 'custom'}
-					<li><a id="openid-provider-{$name}" href="{$url}">
+					<li><a id="openid-provider-{$name|escape}" href="{$url|escape}">
 							<div>
 								{if $customBtnImg}
-									<img src="{$customBtnImg}" alt="{$name}">
+									<img src="{$customBtnImg|escape}" alt="{$name|escape}">
 								{else}
-									<img src="{$openIDImageURL}{$name}-sign-in.png" alt="{$name}">
+									<img src="{$openIDImageURL|escape}{$name|escape}-sign-in.png" alt="{$name|escape}">
 								{/if}
 								<span>
 								{if isset($customBtnTxt)}
@@ -108,9 +108,9 @@
 						</a>
 					</li>
 				{else}
-					<li class=""><a id="openid-provider-{$name}" href="{$url}">
+					<li class=""><a id="openid-provider-{$name|escape}" href="{$url|escape}">
 							<div>
-								<img src="{$openIDImageURL}{$name}-sign-in.png" alt="{$name}"/>
+								<img src="{$openIDImageURL|escape}{$name|escape}-sign-in.png" alt="{$name|escape}"/>
 								<span>{{translate key="plugins.generic.openid.select.provider.$name"}}</span>
 							</div>
 						</a>

@@ -46,9 +46,16 @@ class OpenIDPlugin extends GenericPlugin
 	/**
 	 * List of OpenID provider.
 	 */
-	public static Collection $publicOpenidProviders;
+	/** @var Collection */
+	public static $publicOpenidProviders;
 
 	public const ID_TOKEN_NAME = 'id_token';
+
+	/** Per-provider state, nonce and PKCE verifier of an authorization request in flight */
+	public const SESSION_AUTH_REQUEST = 'openid::authRequest';
+
+	/** The provider identity that step 2 is about to bind, kept server side */
+	public const SESSION_PENDING_LINK = 'openid::pendingLink';
 
 	public function __construct() 
 	{
@@ -173,6 +180,29 @@ class OpenIDPlugin extends GenericPlugin
 				$settings['disableFields']['lastProvider'] = $user->getData('openid::lastProvider');
 				$settings['disableFields']['generateAPIKey'] = $settings['generateAPIKey'];
 				$templateMgr->assign('openIdDisableFields', $settings['disableFields']);
+
+				// The overridden profile templates read one flag per field.
+				// Without these the markup asks for variables that were never
+				// assigned, so every managed field renders editable.
+				$managed = function (string $field) use ($settings): bool {
+					return array_key_exists($field, $settings['disableFields'])
+						&& $settings['disableFields'][$field] == 1;
+				};
+
+				$templateMgr->assign(array(
+					'openIdGivenNameDisabledField' => $managed('givenName'),
+					'openIdFamilyNameDisabledField' => $managed('familyName'),
+					'openIdEmailDisabledField' => $managed('email'),
+				));
+
+				$this->refuseManagedFieldEdits(
+					array_merge(
+						$managed('givenName') ? array('givenName') : array(),
+						$managed('familyName') ? array('familyName') : array()
+					),
+					$managed('email')
+				);
+
 				HookRegistry::register('TemplateResource::getFilename', array($this, '_overridePluginTemplates'));
 			}
 
@@ -180,6 +210,63 @@ class OpenIDPlugin extends GenericPlugin
 		}
 
 		return $success;
+	}
+
+	/**
+	 * Keep a managed field out of the profile form's input.
+	 *
+	 * Marking the field read-only only dresses the markup; a request posted
+	 * straight to saveIdentity or saveContact still carries a value, and the
+	 * form writes it.
+	 *
+	 * Dropping the name from the list the form reads is not enough on its own.
+	 * The save path builds the form and calls readInputData() directly -
+	 * initData() only runs afterwards, to re-render - so a dropped field holds
+	 * no value at all. A required field then fails validation and the whole tab
+	 * becomes unsavable, and an optional one passes validation and is written
+	 * as null, deleting the stored value. So the stored value is seeded here,
+	 * in the same callback, before the name is dropped: the form validates,
+	 * execute() writes back what the provider last supplied, and the submitted
+	 * value is ignored.
+	 */
+	private function refuseManagedFieldEdits($identityFields, $emailManaged)
+	{
+		$drop = function ($managed) {
+			return function ($hookName, $args) use ($managed) {
+				$form = $args[0];
+				$vars = & $args[1];
+
+				$user = method_exists($form, 'getUser') ? $form->getUser() : null;
+				if (!$user) {
+					$user = Application::get()->getRequest()->getUser();
+				}
+
+				// With no user there are no stored values to put back, and
+				// dropping the names would erase the ones in the database.
+				if (!$user) {
+					return false;
+				}
+
+				foreach ($managed as $field) {
+					$form->setData(
+						$field,
+						$field === 'email' ? $user->getEmail() : $user->getData($field)
+					);
+				}
+
+				$vars = array_values(array_diff($vars, $managed));
+
+				return false;
+			};
+		};
+
+		if (!empty($identityFields)) {
+			HookRegistry::register('identityform::readuservars', $drop($identityFields));
+		}
+
+		if ($emailManaged) {
+			HookRegistry::register('contactform::readuservars', $drop(array('email')));
+		}
 	}
 
 	/**
@@ -304,6 +391,69 @@ class OpenIDPlugin extends GenericPlugin
 	// 	$args[2] = $this->getPluginPath().'/handler/OpenIDLoginHandler.inc.php';
 	// }
 
+	/**
+	 * Fetch a provider's .well-known/openid-configuration document.
+	 *
+	 * @return array|null The decoded document, or null when it cannot be read.
+	 */
+	public static function loadOpenIdConfig(string $configUrl): ?array
+	{
+		if (empty($configUrl)) {
+			return null;
+		}
+
+		try {
+			$response = Application::get()->getHttpClient()->request('GET', $configUrl, [
+				'headers' => ['Accept' => 'application/json'],
+				'allow_redirects' => ['strict' => true],
+			]);
+		} catch (\Throwable $e) {
+			// Also reached from the login path, so a provider that cannot be
+			// contacted must not become a fatal error.
+			return null;
+		}
+
+		$config = json_decode($response->getBody()->getContents(), true);
+
+		return is_array($config) ? $config : null;
+	}
+
+	/**
+	 * Make sure the provider has a recorded issuer, fetching it once if it has none.
+	 *
+	 * Installations configured before the issuer was recorded have no stored value,
+	 * and the id_token issuer check would refuse every sign-in - including users
+	 * already linked to the provider. Take it from the discovery document and keep
+	 * it, so those users keep working without the administrator re-saving settings.
+	 */
+	public static function ensureIssuer(OpenIDPlugin $plugin, ?int $contextId, string $providerName, array $providerSettings): array
+	{
+		if (!empty($providerSettings['issuer'])) {
+			return $providerSettings;
+		}
+
+		$config = self::loadOpenIdConfig($providerSettings['configUrl'] ?? '');
+		$issuer = $config['issuer'] ?? null;
+
+		if (empty($issuer)) {
+			return $providerSettings;
+		}
+
+		$providerSettings['issuer'] = $issuer;
+
+		// Persist through the stored value, never the array above: that one comes
+		// back from getOpenIDSettings() with the client secret decrypted, and
+		// saving it would write the secret out in the clear.
+		$stored = json_decode((string) $plugin->getSetting($contextId, 'openIDSettings'), true);
+
+		if (is_array($stored['provider'][$providerName] ?? null)) {
+			$stored['provider'][$providerName]['issuer'] = $issuer;
+			$plugin->updateSetting($contextId, 'openIDSettings', json_encode($stored), 'string');
+		}
+
+		return $providerSettings;
+	}
+
 	public static function getOpenIDSettings(OpenIDPlugin $plugin, int $contextId): ?array
 	{
 		$settingsJson = $plugin->getSetting($contextId, 'openIDSettings');
@@ -332,20 +482,72 @@ class OpenIDPlugin extends GenericPlugin
 			return null;
 		}
 
-		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
+		$key = self::getEncryptionKey($plugin, $contextId);
 
-		if (!isset($settings['hashSecret'])) {
-			return $string;
+		if ($key === null) {
+			error_log($plugin->getName() . ' - no hash secret and no security salt, so the value cannot be protected.');
+
+			return null;
 		}
 
-		$pwd = $settings['hashSecret'];
-		
-		$iv = substr($pwd, 0, 16);
-		$alg = 'AES-256-CBC';
+		return $encrypt ? self::encryptValue($string, $key) : self::decryptValue($plugin, $string, $key);
+	}
 
-		return $encrypt
-			? openssl_encrypt($string, $alg, $pwd, 0, $iv)
-			: openssl_decrypt($string, $alg, $pwd, 0, $iv);
+	/**
+	 * Derive a fixed-length key from the configured secret, or the security salt.
+	 */
+	private static function getEncryptionKey(OpenIDPlugin $plugin, int $contextId): ?string
+	{
+		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
+		$secret = (string) ($settings['hashSecret'] ?? '');
+
+		if ($secret === '') {
+			$secret = (string) Config::getVar('security', 'salt');
+		}
+
+		return $secret === '' ? null : hash('sha256', $secret, true);
+	}
+
+	/**
+	 * Encrypt with a fresh IV each time and authenticate the result.
+	 */
+	private static function encryptValue(string $string, string $key): ?string
+	{
+		$iv = random_bytes(16);
+		$cipherText = openssl_encrypt($string, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv);
+
+		if ($cipherText === false) {
+			return null;
+		}
+
+		$mac = hash_hmac('sha256', $iv . $cipherText, $key, true);
+
+		return base64_encode($iv . $mac . $cipherText);
+	}
+
+	private static function decryptValue(OpenIDPlugin $plugin, string $string, string $key): ?string
+	{
+		$raw = base64_decode($string, true);
+
+		if ($raw === false || strlen($raw) <= 48) {
+			error_log($plugin->getName() . ' - a stored value could not be decrypted; it may predate this encryption or the secret may have changed.');
+
+			return null;
+		}
+
+		$iv = substr($raw, 0, 16);
+		$mac = substr($raw, 16, 32);
+		$cipherText = substr($raw, 48);
+
+		if (!hash_equals(hash_hmac('sha256', $iv . $cipherText, $key, true), $mac)) {
+			error_log($plugin->getName() . ' - a stored value failed its integrity check.');
+
+			return null;
+		}
+
+		$plain = openssl_decrypt($cipherText, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv);
+
+		return $plain === false ? null : $plain;
 	}
 
 	/**
