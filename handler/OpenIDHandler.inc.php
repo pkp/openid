@@ -348,10 +348,30 @@ class OpenIDHandler extends Handler
 			$result = json_decode($result, true);
 
 			if (isset($result['access_token'])) {
+				// These are passed on to parameters typed string, so a provider that
+				// sends one as an array - the multivalued-mapper mistake again, this
+				// time on the token itself - would otherwise raise a TypeError, which
+				// is an Error and not an Exception, and answer the user with HTTP 500.
+				$single = function ($value) {
+					if (is_array($value)) {
+						$value = count($value) ? reset($value) : null;
+					}
+
+					return is_scalar($value) && !is_bool($value) ? (string) $value : null;
+				};
+
+				$accessToken = $single($result['access_token']);
+
+				if ($accessToken === null || $accessToken === '') {
+					error_log($this->plugin->getName() . ' - the token endpoint returned no usable access_token');
+
+					return null;
+				}
+
 				return [
-					'access_token' => $result['access_token'],
-					OpenIDPlugin::ID_TOKEN_NAME => $result[OpenIDPlugin::ID_TOKEN_NAME] ?? null,
-					'refresh_token' => $result['refresh_token'] ?? null,
+					'access_token' => $accessToken,
+					OpenIDPlugin::ID_TOKEN_NAME => $single($result[OpenIDPlugin::ID_TOKEN_NAME] ?? null),
+					'refresh_token' => $single($result['refresh_token'] ?? null),
 				];
 			}
 		} catch (GuzzleException $e) {
@@ -382,6 +402,12 @@ class OpenIDHandler extends Handler
 			}
 
 			$jwks = json_decode($response->getBody()->getContents(), true);
+
+			if (!is_array($jwks)) {
+				error_log($this->plugin->getName() . ' - the JWKS endpoint did not return a JSON object');
+
+				return [];
+			}
 
 			foreach ($jwks['keys'] ?? [] as $key) {
 				// Compare, do not assign: only RSA keys can carry an RS256 signature
@@ -514,6 +540,15 @@ class OpenIDHandler extends Handler
 			}
 
 			$userInfo = json_decode($response->getBody()->getContents(), true);
+
+			if (!is_array($userInfo)) {
+				// A proxy, captive portal or WAF in front of the endpoint can
+				// answer 200 with an HTML body. Treating that as claims used to
+				// reach the mapper as null and end the sign-in with HTTP 500.
+				error_log($this->plugin->getName() . ' - the userinfo endpoint did not return a JSON object');
+
+				return null;
+			}
 
 			$claims = new UserClaims();
 			$claims->setValues($userInfo);
