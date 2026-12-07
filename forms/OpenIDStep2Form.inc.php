@@ -76,7 +76,7 @@ class OpenIDStep2Form extends Form
 			);
 		}
 
-		$disableFields = $settings['disableFields'];
+		$disableFields = $settings['disableFields'] ?? [];
 
 		$openidIdentityFieldsGivenName = false;
 		$openidIdentityFieldsFamilyName = false;
@@ -99,7 +99,7 @@ class OpenIDStep2Form extends Form
 
 		// Assign variables to the Smarty template
 		$templateMgr->assign([
-			'disableConnect' => $settings['disableConnect'],
+			'disableConnect' => $settings['disableConnect'] ?? false,
 			'countries' => $countries,
 			'privacyStatement' => $contextData->getPrivacyStatement(),
 			'contextId' => $contextData->getId(),
