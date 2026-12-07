@@ -89,6 +89,12 @@ msgstr "A password is required."
 msgid "plugins.generic.openid.form.error.user.not.found"
 msgstr "No user was found that matches your credentials."
 
+msgid "plugins.generic.openid.form.error.user.disabled"
+msgstr "This account has been disabled. Please contact the admins for assistance."
+
+msgid "plugins.generic.openid.form.error.user.mustChangePassword"
+msgstr "This account has to set a new password before it can be linked to an external provider. Please sign in with your password first and change it."
+
 msgid "plugins.generic.openid.form.error.invalid.credentials"
 msgstr "The password is incorrect."
 
@@ -174,7 +180,7 @@ msgid "plugins.generic.openid.settings.legacyLogin.check"
 msgstr "Enable legacy login"
 
 msgid "plugins.generic.openid.settings.legacyLogin.desc"
-msgstr "Enable this option if you want users to be able to login with the application's login form in addition to the OpenID logon."
+msgstr "Enable this option if you want the application's own login form offered alongside the OpenID providers. Turning it off hides the form, but managers and support staff can still reach it directly, so that a provider outage cannot lock them out of the site."
 
 msgid "plugins.generic.openid.settings.legacyRegister.check"
 msgstr "Enable legacy registration"
@@ -233,6 +239,9 @@ msgstr "<strong>An error occurred while receiving your data from the OpenId prov
 
 msgid "plugins.generic.openid.error.openid.cert.desc"
 msgstr "<strong>An error occurred while validation and extracting your data.</strong><br />The service may not be available right now.<br />Please try again later and <a href='mailto:{$supportEmail}'>contact technical support</a> if the problem still exists."
+
+msgid "plugins.generic.openid.error.openid.api.returned"
+msgstr "<strong>The authentication provider refused the sign-in.</strong><br />The reason it gave is shown below.<br />Please try again and <a href='mailto:{$supportEmail}'>contact technical support</a> if the problem still exists."
 
 msgid "plugins.generic.openid.error.openid.disabled.without"
 msgstr "<strong>This account is disabled without any specific reason.</strong><br />Please <a href='mailto:{$supportEmail}'>contact technical support</a> to enable this account."

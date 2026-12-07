@@ -96,7 +96,12 @@ class UserSchemaHelper
 	{
 		$newUser = $args[0];
 
-		$dbUser = Repo::user()->get($newUser->getId());
+		// get() hides disabled users unless asked, and their settings must survive.
+		$dbUser = Repo::user()->get($newUser->getId(), true);
+
+		if (!$dbUser) {
+			return false;
+		}
 
 		foreach ($this->getPluginSpecificFields() as $pluginSpecificField) {
 			$dbUserFieldValue = $dbUser->getData($pluginSpecificField);
