@@ -28,6 +28,7 @@ use PKP\facades\Locale;
 use PKP\orcid\OrcidManager;
 use PKP\pages\login\LoginHandler;
 use PKP\security\Validation;
+use Throwable;
 
 class OpenIDLoginHandler extends LoginHandler
 {
@@ -202,13 +203,23 @@ class OpenIDLoginHandler extends LoginHandler
 		$clientId = $providerSettings['clientId'] ?? '';
 		$clientSecret = $providerSettings['clientSecret'] ?? '';
 
-		$response = Http::asForm()->post($introspectionUrl, [
-			'token' => $token,
-			'client_id' => $clientId,
-			'client_secret' => $clientSecret,
-		]);
+		try {
+			$response = Http::asForm()->post($introspectionUrl, [
+				'token' => $token,
+				'client_id' => $clientId,
+				'client_secret' => $clientSecret,
+			]);
 
-		$data = $response->json();
+			$data = $response->json();
+		} catch (Throwable $e) {
+			// The local session is already destroyed by the time we get here, so
+			// a provider that cannot be reached - maintenance, egress rules, DNS -
+			// must not turn signing out into an error page. Without the hint the
+			// provider just asks the user to confirm the sign-out itself.
+			error_log($this->plugin->getName() . ' - token introspection failed on sign-out: ' . $e->getMessage());
+
+			return null;
+		}
 
 		return isset($data['active']) && $data['active']; // Returns true if valid, false otherwise
 	}
