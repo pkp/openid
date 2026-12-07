@@ -180,7 +180,7 @@ msgid "plugins.generic.openid.settings.legacyLogin.check"
 msgstr "Enable legacy login"
 
 msgid "plugins.generic.openid.settings.legacyLogin.desc"
-msgstr "Enable this option if you want users to be able to login with the application's login form in addition to the OpenID logon."
+msgstr "Enable this option if you want the application's own login form offered alongside the OpenID providers. Turning it off hides the form, but managers and support staff can still reach it directly, so that a provider outage cannot lock them out of the site."
 
 msgid "plugins.generic.openid.settings.legacyRegister.check"
 msgstr "Enable legacy registration"
