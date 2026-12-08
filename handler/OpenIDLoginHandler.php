@@ -25,6 +25,7 @@ use PKP\config\Config;
 use PKP\core\PKPApplication;
 use PKP\core\PKPRequest;
 use PKP\facades\Locale;
+use PKP\form\validation\FormValidatorAltcha;
 use PKP\orcid\OrcidManager;
 use PKP\pages\login\LoginHandler;
 use PKP\security\Validation;
@@ -144,6 +145,18 @@ class OpenIDLoginHandler extends LoginHandler
 			'legacyLogin' => true,
 			'loginUrl' => $loginUrl,
 		]);
+
+		// This page serves the local password form in place of the core login page,
+		// so it has to carry the same spam blockers. The posted credentials still go
+		// to login/signIn, which validates both, so only the widgets belong here.
+		if (Config::getVar('captcha', 'recaptcha') && Config::getVar('captcha', 'captcha_on_login')) {
+			$templateMgr->assign('recaptchaPublicKey', Config::getVar('captcha', 'recaptcha_public_key'));
+		}
+
+		if (Config::getVar('captcha', 'altcha') && Config::getVar('captcha', 'altcha_on_login')) {
+			FormValidatorAltcha::addAltchaJavascript($templateMgr);
+			FormValidatorAltcha::insertFormChallenge($templateMgr);
+		}
 	}
 
 	private function isSSLRequired(Request $request): bool
