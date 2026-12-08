@@ -18,7 +18,7 @@
 <form class="pkp_form" id="changePasswordForm" method="post" action="{url op="savePassword"}">
 	{csrf}
 	{include file="controllers/notification/inPlaceNotification.tpl" notificationId="changePasswordFormNotification"}
-	{if isset($openIdDisableFields) && !empty($openIdDisableFields)}
+	{if $openIdPasswordLocked}
 		{assign var="openidPWFields" value=true }
 		<p class="cmp_notification">
 			{translate key="plugins.generic.openid.disables.fields.info.password"}

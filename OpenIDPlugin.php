@@ -18,10 +18,15 @@ namespace APP\plugins\generic\openid;
 use APP\core\Application;
 use APP\facades\Repo;
 use APP\plugins\generic\openid\classes\ContextData;
+use APP\plugins\generic\openid\classes\UserSchemaHelper;
 use APP\plugins\generic\openid\forms\OpenIDPluginSettingsForm;
 use APP\plugins\generic\openid\handler\OpenIDHandler;
 use APP\plugins\generic\openid\handler\OpenIDLoginHandler;
+use Illuminate\Auth\Events\Login;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Event;
 use PKP\core\PKPApplication;
 use PKP\core\PKPRequest;
 use PKP\linkAction\LinkAction;
@@ -29,14 +34,15 @@ use PKP\linkAction\request\AjaxModal;
 use PKP\plugins\GenericPlugin;
 use PKP\plugins\Hook;
 use PKP\core\JSONMessage;
+use PKP\user\User;
 use APP\template\TemplateManager;
-
-require_once(dirname(__FILE__) . '/vendor/autoload.php');
 
 class OpenIDPlugin extends GenericPlugin
 {
 	public const USER_OPENID_IDENTIFIER_SETTING_BASE = 'openid::';
 	public const USER_OPENID_LAST_PROVIDER_SETTING = self::USER_OPENID_IDENTIFIER_SETTING_BASE . 'lastProvider';
+
+	public const USER_OPENID_GENERATED_PASSWORD_SETTING = self::USER_OPENID_IDENTIFIER_SETTING_BASE . 'generatedPassword';
 
 	// OpenIDProviders
 	public const PROVIDER_CUSTOM = 'custom';
@@ -63,6 +69,10 @@ class OpenIDPlugin extends GenericPlugin
 	public static Collection $publicOpenidProviders;
 
 	public const ID_TOKEN_NAME = 'id_token';
+
+	public const SESSION_AUTH_REQUEST = 'openid::authRequest';
+
+	public const SESSION_PENDING_LINK = 'openid::pendingLink';
 
 	public function __construct() 
 	{
@@ -185,9 +195,8 @@ class OpenIDPlugin extends GenericPlugin
 		$contextId = $this->getCurrentContextId();
 
 		if ($success && $this->getEnabled($contextId)) {
-			Hook::add('Schema::get::before::user', [$this, 'beforeGetSchema']);
-			Hook::add('Schema::get::user', [$this, 'addToSchema']);
-			Hook::add('User::edit', [$this, 'addIdpInfoToUser']);
+			$userSchemaHelper = new UserSchemaHelper($this);
+			$userSchemaHelper->register();
 
 			$settings = OpenIDPlugin::getOpenIDSettings($this, $contextId);
 			if ($settings && isset($settings['provider']) && is_array($settings['provider']) && !empty($settings['provider'])) {
@@ -206,42 +215,29 @@ class OpenIDPlugin extends GenericPlugin
 					$lastProvider = $user->getData(OpenIDPlugin::USER_OPENID_LAST_PROVIDER_SETTING);
 				}
 
-				if ($lastProvider && isset($settings)
-					&& ($settings['disableFields'] ?? false) && ($settings['providerSync'] ?? false)) {
-					
-					$settings['disableFields']['lastProvider'] = $lastProvider;
-					$settings['disableFields']['generateAPIKey'] = $settings['generateAPIKey'];
+				if ($lastProvider) {
+					TemplateManager::getManager($request)->addStyleSheet(
+						'OpenIDPluginStyle',
+						$request->getBaseUrl() . '/' . $this->getPluginPath() . '/css/style.css',
+						['contexts' => ['frontend', 'backend']]
+					);
 
-					$openIdGivenNameDisabledField = false;
-					$openIdFamilyNameDisabledField = false;
-					$openIdEmailDisabledField = false;
+					$this->lockPassword($request);
 
-					$openIdDisableFields = $settings['disableFields'];
-
-					if ($openIdDisableFields && (key_exists('givenName', $openIdDisableFields) && $openIdDisableFields['givenName'] == 1)) {
-						$openIdGivenNameDisabledField = true;
-					}
-
-					if ($openIdDisableFields && (key_exists('familyName', $openIdDisableFields) && $openIdDisableFields['familyName'] == 1)) {
-						$openIdFamilyNameDisabledField = true;
-					}
-
-					if ($openIdDisableFields && (key_exists('email', $openIdDisableFields) && $openIdDisableFields['email'] == 1)) {
-						$openIdEmailDisabledField = true;
-					}
-					
-					$templateMgr = TemplateManager::getManager($request);
-					$templateMgr->assign([
-						'openIdGivenNameDisabledField' => $openIdGivenNameDisabledField,
-						'openIdFamilyNameDisabledField' => $openIdFamilyNameDisabledField,
-						'openIdEmailDisabledField' => $openIdEmailDisabledField,
-						'openIdDisableFields' => $openIdDisableFields,
-					]);
-					
+					// The notices and read-only fields are carried by the plugin's own
+					// copies of the core profile templates. Registered only for a user
+					// linked to a provider, so every other user keeps core's own forms.
 					Hook::add('TemplateResource::getFilename', [$this, '_overridePluginTemplates']);
 				}
 
+				if ($lastProvider && isset($settings)
+					&& ($settings['disableFields'] ?? false) && ($settings['providerSync'] ?? false)) {
+
+					$this->protectManagedProfileFields($request, $settings);
+				}
+
 				Hook::add('LoadHandler', [$this, 'setPageHandler']);
+				Event::listen(Login::class, [$this, 'clearProviderOnLocalLogin']);
 			}
 		}
 
@@ -249,92 +245,118 @@ class OpenIDPlugin extends GenericPlugin
 	}
 
 	/**
-	 * Add properties for OpenId to the User entity for storage in the database.
-	 *
-	 * @param string $hookName `Schema::get::user`
-	 * @param array $args [
-	 *
-	 *      @option stdClass $schema
-	 * ]
-	 *
+	 * Forget the provider once the user signs in with a local password.
 	 */
-	public function addToSchema(string $hookName, array $args): bool
+	public function clearProviderOnLocalLogin(Login $event): void
 	{
-		$schema = &$args[0];
+		$user = $event->user;
 
-		$pluginSpecificFields = $this->getPluginSpecificFields();
-
-		foreach ($pluginSpecificFields as $pluginSpecificField) {
-			$schema->properties->{$pluginSpecificField} = (object) [
-				'type' => 'string',
-				'apiSummary' => true,
-				'validation' => ['nullable'],
-			];
+		if (!$user instanceof User || !$user->getData(self::USER_OPENID_LAST_PROVIDER_SETTING)) {
+			return;
 		}
 
-		return false;
+		$user->setData(self::USER_OPENID_LAST_PROVIDER_SETTING, null);
+		Repo::user()->edit($user);
 	}
 
-	public function getPluginSpecificFields(): array
+	private function lockPassword(PKPRequest $request): void
 	{
-		$pluginSpecificFields = [
-			OpenIDPlugin::USER_OPENID_LAST_PROVIDER_SETTING,
-		];
+		// The application this release targets has no hook on the change-password
+		// form, so the lock and its notice are carried by the plugin's own copy of
+		// that template, which reads this.
+		TemplateManager::getManager($request)->assign('openIdPasswordLocked', true);
+	}
 
-		$providers = OpenIDPlugin::$publicOpenidProviders;
-		foreach ($providers as $key => $value) {
-			$pluginSpecificFields[] = OpenIDPlugin::getOpenIDUserSetting($key);
+	/** Whether the provider owns this profile field. */
+	private function isFieldManaged(array $settings, string $field): bool
+	{
+		return ($settings['disableFields'][$field] ?? null) == 1;
+	}
+
+	private function protectManagedProfileFields(PKPRequest $request, array $settings): void
+	{
+		$templateMgr = TemplateManager::getManager($request);
+
+		$identityFields = [];
+		if ($this->isFieldManaged($settings, 'givenName')) {
+			$identityFields[] = 'givenName';
 		}
 
-		return $pluginSpecificFields;
+		if ($this->isFieldManaged($settings, 'familyName')) {
+			$identityFields[] = 'familyName';
+		}
+
+		$emailManaged = $this->isFieldManaged($settings, 'email');
+		$apiKeyManaged = ($settings['generateAPIKey'] ?? null) == 1;
+
+		// The application this release targets has no hooks on these forms, so the
+		// notices and the read-only inputs are carried by the plugin's own copies of
+		// the templates, which read these.
+		$templateMgr->assign([
+			'openIdGivenNameDisabledField' => in_array('givenName', $identityFields),
+			'openIdFamilyNameDisabledField' => in_array('familyName', $identityFields),
+			'openIdEmailDisabledField' => $emailManaged,
+			'openIdApiKeyDisabledField' => $apiKeyManaged,
+		]);
+
+		$this->refuseManagedFieldEdits($identityFields, $emailManaged);
 	}
 
 	/**
-	 * Manage force reload of this schema.
+	 * Keep a managed field out of the profile form's input.
 	 *
-	 * @param string $hookName `Schema::get::before::user`
-	 * @param array $args [
+	 * Marking the field read-only only dresses the markup; a request posted
+	 * straight to saveIdentity or saveContact still carries a value, and the
+	 * form writes it.
 	 *
-	 *      @option bool $forceReload
-	 * ]
-	 *
+	 * Dropping the name from the list the form reads is not enough on its own.
+	 * The save path builds the form and calls readInputData() directly -
+	 * initData() only runs afterwards, to re-render - so a dropped field holds
+	 * no value at all. A required field then fails validation and the whole tab
+	 * becomes unsavable, and an optional one passes validation and is written
+	 * as null, deleting the stored value. So the stored value is seeded here,
+	 * in the same callback, before the name is dropped: the form validates,
+	 * execute() writes back what the provider last supplied, and the submitted
+	 * value is ignored.
 	 */
-	public function beforeGetSchema(string $hookName, bool &$forceReload): bool
+	private function refuseManagedFieldEdits(array $identityFields, bool $emailManaged): void
 	{
-		$forceReload = true;
+		$drop = function (array $managed): callable {
+			return function (string $hookName, array $args) use ($managed): bool {
+				$form = $args[0];
+				$vars = & $args[1];
 
-		return false;
-	}
+				$user = method_exists($form, 'getUser') ? $form->getUser() : null;
+				if (!$user) {
+					$user = Application::get()->getRequest()->getUser();
+				}
 
-	/**
-	 * Manage force reload of this schema.
-	 *
-	 * @param string $hookName `Schema::get::before::user`
-	 * @param array $args [
-	 *
-	 *      @option User $newUser
-	 *      @option User $user
-	 *      @option array $params
-	 * ]
-	 *
-	 */
-	public function addIdpInfoToUser(string $hookName, array $args): bool
-	{
-		$newUser = $args[0];
+				// With no user there are no stored values to put back, and
+				// dropping the names would erase the ones in the database.
+				if (!$user) {
+					return false;
+				}
 
-		$dbUser = Repo::user()->get($newUser->getId());
+				foreach ($managed as $field) {
+					$form->setData(
+						$field,
+						$field === 'email' ? $user->getEmail() : $user->getData($field)
+					);
+				}
 
-		$pluginSpecificFields = $this->getPluginSpecificFields();
+				$vars = array_values(array_diff($vars, $managed));
 
-		foreach ($pluginSpecificFields as $pluginSpecificField) {
-			$dbUserFieldValue = $dbUser->getData($pluginSpecificField);
-			$newUserFieldValue = $newUser->getData($pluginSpecificField);
-			if (isset($dbUserFieldValue) && !isset($newUserFieldValue)) {
-				$newUser->setData($pluginSpecificField, $dbUserFieldValue);
-			}
+				return false;
+			};
+		};
+
+		if (!empty($identityFields)) {
+			Hook::add('identityform::readuservars', $drop($identityFields));
 		}
 
-		return false;
+		if ($emailManaged) {
+			Hook::add('contactform::readuservars', $drop(['email']));
+		}
 	}
 
 	/**
@@ -449,10 +471,117 @@ class OpenIDPlugin extends GenericPlugin
 		return parent::manage($args, $request);
 	}
 
+	/**
+	 * Fetch a provider's .well-known/openid-configuration document.
+	 *
+	 * @return array|null The decoded document, or null when it cannot be read.
+	 */
+	public static function loadOpenIdConfig(string $configUrl): ?array
+	{
+		if (empty($configUrl)) {
+			return null;
+		}
+
+		try {
+			$response = Application::get()->getHttpClient()->request('GET', $configUrl, [
+				'headers' => ['Accept' => 'application/json'],
+				'allow_redirects' => ['strict' => true],
+			]);
+		} catch (\Throwable $e) {
+			// Also reached from the login path, so a provider that cannot be
+			// contacted must not become a fatal error.
+			return null;
+		}
+
+		$config = json_decode($response->getBody()->getContents(), true);
+
+		return is_array($config) ? $config : null;
+	}
+
+	/**
+	 * Make sure the provider has a recorded issuer, fetching it once if it has none.
+	 *
+	 * Installations configured before the issuer was recorded have no stored value,
+	 * and the id_token issuer check would refuse every sign-in - including users
+	 * already linked to the provider. Take it from the discovery document and keep
+	 * it, so those users keep working without the administrator re-saving settings.
+	 */
+	public static function ensureIssuer(OpenIDPlugin $plugin, ?int $contextId, string $providerName, array $providerSettings): array
+	{
+		if (!empty($providerSettings['issuer'])) {
+			return $providerSettings;
+		}
+
+		$config = self::loadOpenIdConfig($providerSettings['configUrl'] ?? '');
+		$issuer = $config['issuer'] ?? null;
+
+		if (empty($issuer)) {
+			return $providerSettings;
+		}
+
+		$providerSettings['issuer'] = $issuer;
+
+		// Persist through the stored value, never the array above: that one comes
+		// back from getOpenIDSettings() with the client secret decrypted, and
+		// saving it would write the secret out in the clear.
+		$stored = json_decode((string) $plugin->getSetting($contextId, 'openIDSettings'), true);
+
+		if (is_array($stored['provider'][$providerName] ?? null)) {
+			$stored['provider'][$providerName]['issuer'] = $issuer;
+			$plugin->updateSetting($contextId, 'openIDSettings', json_encode($stored), 'string');
+		}
+
+		return $providerSettings;
+	}
+
 	public static function getOpenIDSettings(OpenIDPlugin $plugin, ?int $contextId = null): ?array
 	{
 		$settingsJson = $plugin->getSetting($contextId, 'openIDSettings');
-		return $settingsJson ? json_decode($settingsJson, true) : null;
+		$settings = $settingsJson ? json_decode($settingsJson, true) : null;
+
+		if (is_array($settings['provider'] ?? null)) {
+			foreach ($settings['provider'] as &$provider) {
+				if (!empty($provider['clientSecret'])) {
+					$provider['clientSecret'] = self::decryptSecret($provider['clientSecret']);
+				}
+			}
+
+			unset($provider);
+		}
+
+		return $settings;
+	}
+
+	public static function encryptSecret(string $value): string
+	{
+		return Crypt::encryptString($value);
+	}
+
+	public static function decryptSecret(string $value): string
+	{
+		if (!self::looksEncrypted($value)) {
+			return $value;
+		}
+
+		try {
+			return Crypt::decryptString($value);
+		} catch (DecryptException $e) {
+			error_log('openidplugin - stored client secret could not be decrypted; app_key may have changed since it was saved. Re-enter the secret in the plugin settings.');
+
+			return '';
+		}
+	}
+
+	private static function looksEncrypted(string $value): bool
+	{
+		$decoded = base64_decode($value, true);
+		if ($decoded === false) {
+			return false;
+		}
+
+		$payload = json_decode($decoded, true);
+
+		return is_array($payload) && isset($payload['iv'], $payload['value'], $payload['mac']);
 	}
 
 	public static function getContextData(PKPRequest $request): ContextData
@@ -477,20 +606,15 @@ class OpenIDPlugin extends GenericPlugin
 			return null;
 		}
 
-		$settings = OpenIDPlugin::getOpenIDSettings($plugin, $contextId);
+		try {
+			return $encrypt
+				? Crypt::encryptString($string)
+				: Crypt::decryptString($string);
+		} catch (DecryptException $e) {
+			error_log($plugin->getName() . ' - a stored value could not be decrypted; it may predate this encryption or the app_key may have changed.');
 
-		if (!isset($settings['hashSecret'])) {
-			return $string;
+			return null;
 		}
-
-		$pwd = $settings['hashSecret'];
-		
-		$iv = substr($pwd, 0, 16);
-		$alg = 'AES-256-CBC';
-
-		return $encrypt
-			? openssl_encrypt($string, $alg, $pwd, 0, $iv)
-			: openssl_decrypt($string, $alg, $pwd, 0, $iv);
 	}
 
 	/**
