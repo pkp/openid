@@ -31,7 +31,11 @@ use PKP\form\Form;
 use PKP\form\validation\FormValidatorPost;
 use PKP\form\validation\FormValidatorCSRF;
 use PKP\form\validation\FormValidator;
+use PKP\config\Config;
 use PKP\form\validation\FormValidatorEmail;
+use PKP\form\validation\FormValidatorAltcha;
+use PKP\form\validation\FormValidatorReCaptcha;
+use PKP\form\validation\FormValidatorUsername;
 use PKP\form\validation\FormValidatorCustom;
 use APP\facades\Repo;
 use PKP\facades\Locale;
@@ -71,7 +75,22 @@ class OpenIDStep2Form extends Form
 
 		$templateMgr = TemplateManager::getManager($request);
 
-		$disableFields = $settings['disableFields'];
+		// The core registers the reCAPTCHA script only for its own pages.
+		if (self::isCaptchaEnabled()) {
+			$templateMgr->assign('recaptchaPublicKey', Config::getVar('captcha', 'recaptcha_public_key'));
+			$templateMgr->addJavaScript(
+				'recaptcha',
+				'https://www.recaptcha.net/recaptcha/api.js?hl=' . Locale::getLocale(),
+				['contexts' => ['frontend-openid-doAuthentication', 'frontend-openid-registerOrConnect']]
+			);
+		}
+
+		if (self::isAltchaEnabled()) {
+			FormValidatorAltcha::addAltchaJavascript($templateMgr);
+			FormValidatorAltcha::insertFormChallenge($templateMgr);
+		}
+
+		$disableFields = $settings['disableFields'] ?? [];
 
 		$openidIdentityFieldsGivenName = false;
 		$openidIdentityFieldsFamilyName = false;
@@ -94,7 +113,7 @@ class OpenIDStep2Form extends Form
 
 		// Assign variables to the Smarty template
 		$templateMgr->assign([
-			'disableConnect' => $settings['disableConnect'],
+			'disableConnect' => $settings['disableConnect'] ?? false,
 			'countries' => $countries,
 			'privacyStatement' => $contextData->getPrivacyStatement(),
 			'contextId' => $contextData->getId(),
@@ -123,16 +142,7 @@ class OpenIDStep2Form extends Form
 				$this->claims->username = mb_strtolower($given . $family, 'UTF-8');
 			}
 
-			// Sanitize all string values in claims
-			foreach (get_object_vars($this->claims) as $key => $value) {
-				if (is_string($value)) {
-					$this->claims->$key = htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
-				}
-			}
-
 			$this->_data = [
-				'selectedProvider' => $this->selectedProvider ?? null,
-				'oauthId' => OpenIDPlugin::encryptOrDecrypt($this->plugin, $this->contextId, $this->claims->id),
 				'username' => $this->claims->username,
 				'givenName' => $this->claims->givenName,
 				'familyName' => $this->claims->familyName,
@@ -150,8 +160,6 @@ class OpenIDStep2Form extends Form
 		parent::readInputData();
 		$this->readUserVars(
 			[
-				'selectedProvider',
-				'oauthId',
 				'username',
 				'email',
 				'givenName',
@@ -169,6 +177,17 @@ class OpenIDStep2Form extends Form
 				'interests',
 			]
 		);
+
+		$this->applyManagedClaims();
+
+		// The validators read these from the form data.
+		if (self::isCaptchaEnabled()) {
+			$this->readUserVars(['g-recaptcha-response']);
+		}
+
+		if (self::isAltchaEnabled()) {
+			$this->readUserVars(['altcha']);
+		}
 		// Collect the specified user group IDs into a single piece of data
 		$this->setData(
 			'userGroupIds',
@@ -177,6 +196,51 @@ class OpenIDStep2Form extends Form
 				array_keys((array)$this->getData('reviewerGroup'))
 			)
 		);
+	}
+
+	/**
+	 * Put the provider's own values back over anything posted for a managed field.
+	 *
+	 * `disableFields` says the provider owns these fields. The form still shows
+	 * them, and marking them read-only in the markup does not stop a request
+	 * posted straight at registerOrConnect from carrying its own values. That is
+	 * how a registration could store a name or an address the provider never
+	 * sent - and keep it, because the provider's later claims are then applied
+	 * to a field that already holds something the provider did not choose.
+	 *
+	 * The value is seeded rather than dropped from the input: these fields are
+	 * required, so dropping one would only make registration impossible. A field
+	 * the provider sent nothing for is left to the user, for the same reason.
+	 */
+	private function applyManagedClaims(): void
+	{
+		$request = Application::get()->getRequest();
+		$contextId = OpenIDPlugin::getContextData($request)->getId();
+		$settings = OpenIDPlugin::getOpenIDSettings($this->plugin, $contextId);
+		$disableFields = $settings['disableFields'] ?? [];
+
+		if (empty($disableFields)) {
+			return;
+		}
+
+		$pendingLink = $request->getSession()->get(OpenIDPlugin::SESSION_PENDING_LINK);
+		$claims = is_array($pendingLink) ? ($pendingLink['claims'] ?? []) : [];
+
+		foreach (['givenName', 'familyName', 'email'] as $field) {
+			if (($disableFields[$field] ?? null) == 1 && !empty($claims[$field])) {
+				$this->setData($field, $claims[$field]);
+			}
+		}
+	}
+
+	public static function isCaptchaEnabled(): bool
+	{
+		return (bool) Config::getVar('captcha', 'recaptcha') && (bool) Config::getVar('captcha', 'captcha_on_register');
+	}
+
+	public static function isAltchaEnabled(): bool
+	{
+		return (bool) Config::getVar('captcha', 'altcha') && (bool) Config::getVar('captcha', 'altcha_on_register');
 	}
 
 	/**
@@ -189,6 +253,7 @@ class OpenIDStep2Form extends Form
 		if ($register) {
 			$this->_data['returnTo'] = "register";
 			$this->addCheck(new FormValidator($this, 'username', 'required', 'plugins.generic.openid.form.error.username.required'));
+			$this->addCheck(new FormValidatorUsername($this, 'username', 'required', 'user.register.form.usernameAlphaNumeric'));
 			$this->addCheck(
 				new FormValidatorCustom(
 					$this, 'username', 'required', 'plugins.generic.openid.form.error.usernameExists', function ($username) {
@@ -212,6 +277,16 @@ class OpenIDStep2Form extends Form
 				)
 			);
 
+			// Same spam checks as the core registration form.
+			if (self::isCaptchaEnabled()) {
+				$request = Application::get()->getRequest();
+				$this->addCheck(new FormValidatorReCaptcha($this, $request->getRemoteAddr(), 'common.captcha.error.invalid-input-response', $request->getServerHost()));
+			}
+
+			if (self::isAltchaEnabled()) {
+				$this->addCheck(new FormValidatorAltcha($this, Application::get()->getRequest()->getRemoteAddr(), 'common.captcha.error.invalid-input-response'));
+			}
+
 			if (OpenIDPlugin::getContextData(Application::get()->getRequest())->getPrivacyStatement()) {
 				$this->addCheck(new FormValidator($this, 'privacyConsent', 'required', 'plugins.generic.openid.form.error.privacyConsent.required'));
 			}
@@ -228,6 +303,13 @@ class OpenIDStep2Form extends Form
 			}
 			if (!isset($user)) {
 				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.not.found'));
+			} elseif ($user->getDisabled()) {
+				// A disabled account must not gain a provider identity.
+				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.disabled'));
+			} elseif ($user->getMustChangePassword()) {
+				// The password was sent to the account owner in the clear, so it must not
+				// authorise a provider identity link that outlives a password change.
+				$this->addError('usernameLogin', __('plugins.generic.openid.form.error.user.mustChangePassword'));
 			} else {
 				$valid = Validation::verifyPassword($user->getUsername(), $password, $user->getPassword(), $rehash);
 				if (!$valid) {
@@ -246,38 +328,38 @@ class OpenIDStep2Form extends Form
 	{
 		$register = is_string($this->getData('register'));
 		$connect = is_string($this->getData('connect'));
-		$oauthId = $this->getData('oauthId');
-		$selectedProvider = $this->getData('selectedProvider');
+		$session = Application::get()->getRequest()->getSession();
+		$pendingLink = $session->get(OpenIDPlugin::SESSION_PENDING_LINK);
+		$pendingLink = is_array($pendingLink) ? $pendingLink : [];
+
+		$oauthId = $pendingLink['id'] ?? null;
+		$selectedProvider = $pendingLink['provider'] ?? null;
 
 		$result = false;
 		$userClaims = null;
 
 		if (!empty($oauthId) && !empty($selectedProvider)) {
-			$decriptedOauthId = OpenIDPlugin::encryptOrDecrypt($this->plugin, $this->contextId, $oauthId, false);
 			$userClaims = new UserClaims();
-			$userClaims->id = $decriptedOauthId;
+			$userClaims->id = $oauthId;
 
 			// prevent saving one openid:ident to multiple accounts
 			$userIds = Repo::user()->getCollector()
-				->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider), $decriptedOauthId])
+				->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => $oauthId])
 				->getIds();
 
 			if ($userIds->isEmpty()) {
 				$userIds = Repo::user()->getCollector()
-					->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider), hash('sha256', $oauthId)])
+					->filterBySettings([OpenIDPlugin::getOpenIDUserSetting($selectedProvider) => hash('sha256', $oauthId)])
 					->getIds();
 			}
 
-			$considerDisabledFieldsInUpdate = false;
+			$claimsAreUserSupplied = false;
 
 			if ($userIds->isEmpty()) {
 				if ($register) {
 					$user = $this->_registerUser();
 					if (isset($user)) {
-						if ($selectedProvider == OpenIDPlugin::PROVIDER_ORCID) {
-							$user->setOrcid($decriptedOauthId);
-						}
-						$user->setData(OpenIDPlugin::getOpenIDUserSetting($selectedProvider), $decriptedOauthId);
+						$user->setData(OpenIDPlugin::getOpenIDUserSetting($selectedProvider), $oauthId);
 						
 						Repo::user()->edit($user);
 						$result = true;
@@ -294,20 +376,26 @@ class OpenIDStep2Form extends Form
 						$user = Repo::user()->getByEmail($username, true);
 					}
 					
+					// Checked again here, because execute() looks the account up itself.
+					if (isset($user) && ($user->getDisabled() || $user->getMustChangePassword())) {
+						$user = null;
+					}
+
 					if (isset($user) && Validation::verifyPassword($user->getUsername(), $password, $user->getPassword(), $rehash)) {
 						$result = true;
 					}
 
-					$considerDisabledFieldsInUpdate = true;
+					$claimsAreUserSupplied = true;
 				}
 
 				if ($result && isset($user)) {
-					$session = Application::get()->getRequest()->getSession();
+					$session->forget(OpenIDPlugin::SESSION_PENDING_LINK);
+
 					$encodedIdToken = $session->get(OpenIDPlugin::ID_TOKEN_NAME);
 
 					$contextData = OpenIDPlugin::getContextData(Application::get()->getRequest());
 
-					OpenIDHandler::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true, $considerDisabledFieldsInUpdate);
+					OpenIDHandler::updateUserDetails($this->plugin, $userClaims, $user, $contextData, $selectedProvider, true, $claimsAreUserSupplied);
 					$reason = null;
 					Validation::registerUserSession($user, $reason);
 
@@ -357,6 +445,8 @@ class OpenIDStep2Form extends Form
 
 		// Store the hash on the user
 		$user->setPassword($hashedPassword);
+
+		$user->setData(OpenIDPlugin::USER_OPENID_GENERATED_PASSWORD_SETTING, true);
 
 		Repo::user()->add($user);
 		
