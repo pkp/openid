@@ -565,8 +565,20 @@ class OpenIDPlugin extends GenericPlugin
 
 	public static function getOpenIDSettings(OpenIDPlugin $plugin, ?int $contextId = null): ?array
 	{
+
+	    	$defaultSettings = [
+			'provider' => [],
+			'legacyLogin' => true,
+			'legacyRegister' => false,
+			'disableConnect' => false,
+			'hashSecret' => '',
+			'generateAPIKey' => false,
+			'providerSync' => false,
+			'disableFields' => [],
+		];
+
 		$settingsJson = $plugin->getSetting($contextId, 'openIDSettings');
-		$settings = $settingsJson ? json_decode($settingsJson, true) : null;
+		$settings = $settingsJson ? json_decode($settingsJson, true) : $defaultSettings;
 
 		if (is_array($settings['provider'] ?? null)) {
 			foreach ($settings['provider'] as &$provider) {
