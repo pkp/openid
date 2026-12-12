@@ -14,8 +14,8 @@
 <version>
 	<application>openid</application>
 	<type>plugins.generic</type>
-	<release>5.1.1.0</release>
-	<date>2026-12-08</date>
+	<release>5.1.1.1</release>
+	<date>2026-12-12</date>
 	<lazy-load>1</lazy-load>
 	<sitewide>1</sitewide>
 	<class>OpenIDPlugin</class>
