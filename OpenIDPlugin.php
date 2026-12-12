@@ -580,7 +580,7 @@ class OpenIDPlugin extends GenericPlugin
 	public const DEFAULT_SETTINGS = [
 		'provider' => [],
 		'legacyLogin' => true,
-		'legacyRegister' => true,
+		'legacyRegister' => false,
 		'disableConnect' => false,
 		'hashSecret' => '',
 		'generateAPIKey' => false,
