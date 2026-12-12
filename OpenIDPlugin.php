@@ -572,10 +572,26 @@ class OpenIDPlugin extends GenericPlugin
 		return $providerSettings;
 	}
 
-	public static function getOpenIDSettings(OpenIDPlugin $plugin, int $contextId): ?array
+	/**
+	 * Every setting this plugin understands, and the value to answer with when the
+	 * stored configuration does not carry it.
+	 *
+	 */
+	public const DEFAULT_SETTINGS = [
+		'provider' => [],
+		'legacyLogin' => true,
+		'legacyRegister' => false,
+		'disableConnect' => false,
+		'hashSecret' => '',
+		'generateAPIKey' => false,
+		'providerSync' => false,
+		'disableFields' => [],
+	];
+
+	public static function getOpenIDSettings(OpenIDPlugin $plugin, int $contextId): array
 	{
-		$settingsJson = $plugin->getSetting($contextId, 'openIDSettings');
-		return $settingsJson ? json_decode($settingsJson, true) : null;
+		$stored = json_decode((string) $plugin->getSetting($contextId, 'openIDSettings'), true);
+		return array_merge(self::DEFAULT_SETTINGS, is_array($stored) ? $stored : []);
 	}
 
 	public static function getContextData(PKPRequest $request): ContextData
