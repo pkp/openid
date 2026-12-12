@@ -69,30 +69,13 @@ class OpenIDPluginSettingsForm extends Form
 			OpenIDPlugin::MICROSOFT_AUDIENCE_ORGANIZATIONS => OpenIDPlugin::MICROSOFT_AUDIENCE_ORGANIZATIONS,
 		];
 
-		if (isset($settings)) {
-			$this->_data = [
-				'initProvider' => OpenIDPlugin::$publicOpenidProviders,
-				'provider' => $provider,
-				'legacyLogin' => key_exists('legacyLogin', $settings) ? $settings['legacyLogin'] : true,
-				'legacyRegister' => key_exists('legacyRegister', $settings) ? $settings['legacyRegister'] : true,
-				'disableConnect' => key_exists('disableConnect', $settings) ? $settings['disableConnect'] : false,
-				'hashSecret' => $settings['hashSecret'],
-				'generateAPIKey' => $settings['generateAPIKey'] ? $settings['generateAPIKey'] : 0,
-				'providerSync' => key_exists('providerSync', $settings) ? $settings['providerSync'] : false,
-				'disableFields' => $settings['disableFields'],
-				'microsoftAudiences' => $microsoftAudienceArray,
-				'microsoftAudienceDefault' => OpenIDPlugin::MICROSOFT_AUDIENCE_CONSUMERS,
-			];
-		} else {
-			$this->_data = [
-				'initProvider' => OpenIDPlugin::$publicOpenidProviders,
-				'legacyLogin' => true,
-				'legacyRegister' => false,
-				'generateAPIKey' => false,
-				'microsoftAudiences' => $microsoftAudienceArray,
-				'microsoftAudienceDefault' => OpenIDPlugin::MICROSOFT_AUDIENCE_CONSUMERS,
-			];
-		}
+		// Every stored key is answered for by OpenIDPlugin::DEFAULT_SETTINGS
+		$this->_data = $settings + [
+			'initProvider' => OpenIDPlugin::$publicOpenidProviders,
+			'microsoftAudiences' => $microsoftAudienceArray,
+			'microsoftAudienceDefault' => OpenIDPlugin::MICROSOFT_AUDIENCE_CONSUMERS,
+		];
+		$this->_data['provider'] = $provider;
 
 		parent::initData();
 	}
@@ -102,18 +85,7 @@ class OpenIDPluginSettingsForm extends Form
 	 */
 	function readInputData()
 	{
-		$this->readUserVars(
-			[
-				'provider',
-				'legacyLogin',
-				'legacyRegister',
-				'disableConnect',
-				'hashSecret',
-				'generateAPIKey',
-				'providerSync',
-				'disableFields',
-			]
-		);
+		$this->readUserVars(array_keys(OpenIDPlugin::DEFAULT_SETTINGS));
 		parent::readInputData();
 	}
 
@@ -158,16 +130,11 @@ class OpenIDPluginSettingsForm extends Form
 
 			unset($provider);
 
-			$settings = [
-				'provider' => $providerListResult,
-				'legacyLogin' => $this->getData('legacyLogin'),
-				'legacyRegister' => $this->getData('legacyRegister'),
-				'disableConnect' => $this->getData('disableConnect'),
-				'hashSecret' => $this->getData('hashSecret'),
-				'generateAPIKey' => $this->getData('generateAPIKey'),
-				'providerSync' => $this->getData('providerSync'),
-				'disableFields' => $this->getData('disableFields'),
-			];
+			$settings = [];
+			foreach (array_keys(OpenIDPlugin::DEFAULT_SETTINGS) as $key) {
+				$settings[$key] = $this->getData($key);
+			}
+			$settings['provider'] = $providerListResult;
 			$this->plugin->updateSetting($contextId, 'openIDSettings', json_encode($settings), 'string');
 
 			if ($userId) {
