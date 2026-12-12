@@ -534,12 +534,28 @@ class OpenIDPlugin extends GenericPlugin
 		return $providerSettings;
 	}
 
-	public static function getOpenIDSettings(OpenIDPlugin $plugin, ?int $contextId = null): ?array
-	{
-		$settingsJson = $plugin->getSetting($contextId, 'openIDSettings');
-		$settings = $settingsJson ? json_decode($settingsJson, true) : null;
+	/**
+	 * Every setting this plugin understands, and the value to answer with when the
+	 * stored configuration does not carry it.
+	 *
+	 */
+	public const DEFAULT_SETTINGS = [
+		'provider' => [],
+		'legacyLogin' => true,
+		'legacyRegister' => false,
+		'disableConnect' => false,
+		'hashSecret' => '',
+		'generateAPIKey' => false,
+		'providerSync' => false,
+		'disableFields' => [],
+	];
 
-		if (is_array($settings['provider'] ?? null)) {
+	public static function getOpenIDSettings(OpenIDPlugin $plugin, ?int $contextId = null): array
+	{
+		$stored = json_decode((string) $plugin->getSetting($contextId, 'openIDSettings'), true);
+		$settings = array_merge(self::DEFAULT_SETTINGS, is_array($stored) ? $stored : []);
+
+		if (is_array($settings['provider'])) {
 			foreach ($settings['provider'] as &$provider) {
 				if (!empty($provider['clientSecret'])) {
 					$provider['clientSecret'] = self::decryptSecret($provider['clientSecret']);
