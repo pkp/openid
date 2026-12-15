@@ -85,7 +85,7 @@ class OpenIDPluginSettingsForm extends Form
 	 */
 	function readInputData()
 	{
-		$this->readUserVars(array_keys(OpenIDPlugin::DEFAULT_SETTINGS));
+		$this->readUserVars(array_keys(OpenIDPlugin::DEFAULT_SETTINGS) + array_keys(OpenIDPlugin::DEFAULT_CUSTOM_PROVIDER_SETTINGS));
 		parent::readInputData();
 	}
 
@@ -120,6 +120,25 @@ class OpenIDPluginSettingsForm extends Form
 			$settingsTMP = OpenIDPlugin::getOpenIDSettings($this->plugin, $contextId);
 
 			$providerList = $this->getData('provider');
+			if ($this->getData('newProviderName')) {
+				if ($this->getData('newProviderName') == "" || $this->getData('newProviderConfigUrl') == "") {
+					return;
+				}
+
+				$newProviderName = OpenIDPlugin::PROVIDER_CUSTOM . $this->getData('newProviderName');
+	
+				$newProvider = [];
+				$newProvider["active"] = "1";
+				$newProvider["configUrl"] = $this->getData('newProviderConfigUrl');
+				$newProvider["btnImg"] = $this->getData('newProviderBtnImg');
+				$newProvider["btnTxt"] = $this->getData('newProviderBtnTxt');
+				$newProvider["clientId"] = $this->getData('newProviderClientId');
+				$newProvider["clientSecret"] = $this->getData('newProviderClientSecret');
+
+				if (!isset($providerList[$newProviderName])) {
+					$providerList[$newProviderName] = $newProvider;
+				}
+			}
 			$providerListResult = $this->_createProviderList($providerList, $settingsTMP['provider'] ?? null);
 
 			foreach ($providerListResult as &$provider) {

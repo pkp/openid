@@ -32,6 +32,10 @@ use Throwable;
 
 class OpenIDLoginHandler extends LoginHandler
 {
+
+	public static $customBtnImg = [];
+	public static $customBtnTxt = [];
+
 	public function __construct(protected OpenIDPlugin $plugin)
 	{
 		parent::__construct();
@@ -234,6 +238,9 @@ class OpenIDLoginHandler extends LoginHandler
 		$router = $request->getRouter();
 		$linkList = [];
 
+		self::$customBtnImg = [];
+		self::$customBtnTxt = [];
+
 		foreach ($providerList as $provider => $settings) {
 			if (!empty($settings['authUrl']) && !empty($settings['clientId'])) {
 				$redirectUri = self::generateRedirectUri($plugin, $request, (string) $provider);
@@ -244,6 +251,13 @@ class OpenIDLoginHandler extends LoginHandler
 
 		if ($includeLegacyRegister && !empty($linkList)) {
 			$linkList['legacyRegister'] = $router->url($request, null, 'user', 'registerUser');
+		}
+
+		if(!empty(self::$customBtnTxt)){
+			TemplateManager::getManager($request)->assign([
+				'customBtnImg' => self::$customBtnImg,
+				'customBtnTxt' => self::$customBtnTxt
+			]);
 		}
 
 		return $linkList;
@@ -311,12 +325,10 @@ class OpenIDLoginHandler extends LoginHandler
 
 	private static function handleCustomProvider(string $provider, array $settings, TemplateManager $templateMgr): void
 	{
-		if ($provider == OpenIDPlugin::PROVIDER_CUSTOM) {
+		if(str_contains($provider, OpenIDPlugin::PROVIDER_CUSTOM)){
 			$customBtnTxt = htmlspecialchars($settings['btnTxt'][Locale::getLocale()] ?? '', ENT_QUOTES, 'UTF-8');
-			$templateMgr->assign([
-				'customBtnImg' => $settings['btnImg'] ?? null,
-				'customBtnTxt' => $customBtnTxt
-			]);
+			self::$customBtnImg[$provider] = $settings['btnImg'] ?? null;
+			self::$customBtnTxt[$provider] = $customBtnTxt;
 		}
 	}
 

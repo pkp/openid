@@ -84,12 +84,28 @@ class OpenIDPlugin extends GenericPlugin
 	public function __construct() 
 	{
 		self::$publicOpenidProviders = collect([
-			self::PROVIDER_CUSTOM => "",
 			self::PROVIDER_ORCID => ["configUrl" => "https://orcid.org/.well-known/openid-configuration"],
 			self::PROVIDER_GOOGLE => ["configUrl" => "https://accounts.google.com/.well-known/openid-configuration"],
 			self::PROVIDER_MICROSOFT => ["configUrl" => "https://login.windows.net/{audience}/v2.0/.well-known/openid-configuration"],
 			self::PROVIDER_APPLE => ["configUrl" => "https://appleid.apple.com/.well-known/openid-configuration"],
 		]);
+		$this->addToPublicOpenidProviders();
+	}
+	function addToPublicOpenidProviders(){
+		$request = Application::get()->getRequest();
+		$contextId = OpenIDPlugin::getContextData($request)->getId();
+		$settingsTMP = OpenIDPlugin::getOpenIDSettings($this, $contextId);
+		if(isset($settingsTMP['provider'])){
+			foreach ($settingsTMP['provider'] as $key => $value) {
+				if(str_contains($key, $this::PROVIDER_CUSTOM)){
+					if (!self::$publicOpenidProviders->has($key)) {
+						self::$publicOpenidProviders->put(
+							$key , ["configUrl" => $value["configUrl"]]
+						);
+					}
+				}
+			}
+		}
 	}
 
 	/**
@@ -577,6 +593,15 @@ class OpenIDPlugin extends GenericPlugin
 		'generateAPIKey' => false,
 		'providerSync' => false,
 		'disableFields' => [],
+	];
+
+	public const DEFAULT_CUSTOM_PROVIDER_SETTINGS = [
+		'newProviderName' => '',
+		'newProviderConfigUrl' => '',
+		'newProviderBtnImg' => '',
+		'newProviderBtnTxt' => '',
+		'newProviderClientId' => '',
+		'newProviderClientSecret' => ''
 	];
 
 	public static function getOpenIDSettings(OpenIDPlugin $plugin, ?int $contextId = null): array

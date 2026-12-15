@@ -331,6 +331,9 @@ msgstr "<strong>Apellidos</strong> solo de lectura"
 msgid "plugins.generic.openid.settings.features.disable.email"
 msgstr "<strong>Correo electrónico</strong> solo de lectura"
 
+msgid "plugins.generic.openid.settings.name"
+msgstr "Introduce un nombre para tu configuración personalizada"
+
 msgid "plugins.generic.openid.error.openid.disabled.without"
 msgstr ""
 "<strong>Esta cuenta se ha desactivado sin ningún motivo específico. Para "
@@ -366,6 +369,9 @@ msgstr "Iniciar sesión con Apple"
 
 msgid "plugins.generic.openid.select.provider.legacyRegister"
 msgstr "Registrar cuenta (sin Oauth)"
+
+msgid "plugins.generic.openid.select.provider.add"
+msgstr "Añadir nuevo proveedor personalizado"
 
 msgid "plugins.generic.openid.disables.fields.info.orcid"
 msgstr "Su cuenta ORCID autenticada proporciona automáticamente el ORCID."
