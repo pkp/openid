@@ -42,9 +42,6 @@ msgstr "Faça login no Google"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Faça login com Orcid"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Faça login com um provedor personalizado"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Faça login ou registre-se com:"
 

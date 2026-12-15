@@ -248,9 +248,6 @@ msgstr "Войти в систему с помощью Google"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Войти в систему с помощью Orcid"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Войти в систему с помощью пользовательского провайдера"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Войти в систему или зарегистрироваться с помощью:"
 

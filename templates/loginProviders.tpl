@@ -13,16 +13,25 @@
 		{foreach from=$linkList key=name item=url}
 			<li><a id="openid-provider-{$name|escape}" href="{$url|escape}">
 					<div>
-						{if $name == 'custom' && $customBtnImg}
-							<img src="{$customBtnImg|escape}" alt="{$name|escape}">
+						{if $name|strstr:'custom'}
+							
+									{if $customBtnImg[$name]}
+									<img src="{$customBtnImg[$name]|escape}" alt="no"/>
+								{else}
+									<img src="{$openIDImageURL|escape}custom-sign-in.png" alt="{$name|escape}"/>
+								{/if}
 						{else}
 							<img src="{$openIDImageURL|escape}{$name|escape}-sign-in.png" alt="{$name|escape}"/>
 						{/if}
 						<span>
-							{if $name == 'custom' && isset($customBtnTxt)}
-								{$customBtnTxt}
+							{if $name|strstr:'custom'}
+								{if $customBtnTxt[$name]}
+									{$customBtnTxt[$name]|escape}
+								{else}
+									{translate key="plugins.generic.openid.select.provider.help"} {$name|replace:'custom':''|capitalize:true}
+								{/if}
 							{else}
-								{{translate key="plugins.generic.openid.select.provider.$name"}}
+								{translate key="plugins.generic.openid.select.provider."|cat:$name}
 							{/if}
 						</span>
 					</div>

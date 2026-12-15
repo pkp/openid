@@ -26,9 +26,6 @@ msgstr "Google OpenID Connect"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Sign in with Orcid"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Sign in with custom provider"
-
 msgid "plugins.generic.openid.settings.apple.enable"
 msgstr "Apple ID"
 

@@ -262,9 +262,6 @@ msgstr "Prijava z Google računom"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Prijava z Orcid računom"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Prijava s ponudnikom po meri"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Prijava ali registracija z:"
 

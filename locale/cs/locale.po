@@ -124,9 +124,6 @@ msgstr "Přihlaste se pomocí účtu Google"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Přihlaste se pomocí účtu ORCID"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Přihlaste se pomocí vlastního poskytovatele"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Přihlaste se nebo se zaregistrujte pomocí:"
 

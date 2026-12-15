@@ -327,9 +327,6 @@ msgstr "{$journalName} sitesinde kayıtlı hesabınızla oturum açın"
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Giriş yap veya doğrulama yöntemi kullanarak kayıt ol:"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Özel Kimlik Doğrulama Hesabı ile Giriş Yap"
-
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "ORCID Hesabı ile Giriş Yap"
 
