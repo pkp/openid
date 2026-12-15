@@ -195,9 +195,6 @@ msgstr "Մուտք գործեք ձեր {$journalName} հաշիվ"
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Մուտք գործեք կամ գրանցվեք հետևյալով:"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Մուտք գործեք հատուկ մատակարարի հետ"
-
 msgid "plugins.generic.openid.select.provider.google"
 msgstr "Մուտք գործեք Google-ով"
 

@@ -254,9 +254,6 @@ msgstr "Запиши се со Microsoft"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Запиши се со Orcid"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Запиши се со избран обезбедувач"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Запиши се или регистрирај се со:"
 

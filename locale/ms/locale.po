@@ -142,9 +142,6 @@ msgstr "Log masuk dengan Google"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Log masuk dengan Orcid"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Log masuk dengan penyedia custom"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Log masuk atau daftar dengan:"
 

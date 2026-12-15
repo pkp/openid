@@ -265,9 +265,6 @@ msgstr "Sign in with your account at {$journalName}"
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Sign in or register with:"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Sign in with custom provider"
-
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Sign in with Orcid"
 

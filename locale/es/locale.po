@@ -352,9 +352,6 @@ msgstr "Iniciar sesión con su cuenta en {$journalName}"
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Iniciar sesión o registrarse con:"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Iniciar sesión con un proveedor personalizado"
-
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Iniciar sesión con ORCID"
 

@@ -259,9 +259,6 @@ msgstr ""
 "Для входу ви використовуєте постачальника автентифікації єдиного входу, тому "
 "потрібно змінити пароль на сторінці облікового запису цього постачальника."
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Увійти через настроюваного постачальника"
-
 # general messages
 msgid "plugins.generic.openid.name"
 msgstr "Плагін автентифікації OpenID"

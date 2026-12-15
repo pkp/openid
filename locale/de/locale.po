@@ -250,9 +250,6 @@ msgstr "Über meinen {$journalName} Account anmelden"
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Anmelden oder registrieren über:"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Über benutzerdefinierten Provider anmelden"
-
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Über Orcid anmelden"
 

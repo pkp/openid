@@ -42,9 +42,6 @@ msgstr "Log ind med Google"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Log ind med Orcid"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Log ind med brugerdefineret udbyder"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Log ind eller registrer med:"
 

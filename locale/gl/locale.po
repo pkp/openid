@@ -42,9 +42,6 @@ msgstr "Inicia sesión con Google"
 msgid "plugins.generic.openid.select.provider.orcid"
 msgstr "Inicia sesión con Orcid"
 
-msgid "plugins.generic.openid.select.provider.custom"
-msgstr "Inicia sesión cun provedor personalizado"
-
 msgid "plugins.generic.openid.select.provider.help"
 msgstr "Inicia sesión ou rexístrate con:"
 
